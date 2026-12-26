@@ -3,7 +3,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.0.0';
+PMD.VERSION = '1.0.1';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 
@@ -18,6 +18,7 @@ PMD.CATEGORIES = [
   { id: 'event', label: 'Herní události (Eventy)', short: 'Eventy', color: '#f472b6' },
   { id: 'combat', label: 'Boj, PvP a vyjednávání', short: 'Boj / Vyjedn.', color: '#ef4444' },
   { id: 'shop', label: 'Stavba, rozšíření a obchod', short: 'Obchod / Stavba', color: '#94a3b8' },
+  { id: 'purchase', label: 'Nákup za peníze', short: 'Nákup (Kč)', color: '#60a5fa' },
   { id: 'external', label: 'Mimo prohlížeč (mobil)', short: 'Mobil / Mimo', color: '#64748b' },
   { id: 'manual', label: 'Ruční záznam / korekce', short: 'Ručně', color: '#eab308' },
   { id: 'other', label: 'Ostatní herní akce', short: 'Ostatní', color: '#cbd5e1' }
@@ -42,6 +43,7 @@ PMD.uiState = {
   direction: 'all',
   category: 'all',
   includeExternal: true,
+  includePurchases: true,
   search: '',
   showManualForm: false
 };
@@ -62,17 +64,13 @@ PMD.createEmptyLedger = function () {
 PMD.ledger = PMD.createEmptyLedger();
 
 PMD.getCurrentWorld = function () {
-  if (globalThis.FH && FH.World) {
-    return String(FH.World).trim().toLowerCase();
-  }
+  if (globalThis.FH && FH.World) return String(FH.World).trim().toLowerCase();
   var host = (location && location.hostname) ? location.hostname.toLowerCase() : '';
-  var first = host.split('.')[0] || 'world';
-  return first;
+  return host.split('.')[0] || 'world';
 };
 
 PMD.getMarketCode = function () {
-  var w = PMD.getCurrentWorld();
-  var m = w.match(/^[a-z]+/);
+  var m = PMD.getCurrentWorld().match(/^[a-z]+/);
   return (m && m[0]) ? m[0] : 'default';
 };
 
@@ -88,7 +86,6 @@ PMD.normalizeLedger = function (raw) {
   var base = PMD.createEmptyLedger();
   if (!raw || typeof raw !== 'object') return base;
 
-  base.version = 1;
   base.lastBalance = (typeof raw.lastBalance === 'number' && isFinite(raw.lastBalance)) ? Math.round(raw.lastBalance) : null;
   base.lastUpdatedTs = Number(raw.lastUpdatedTs) || 0;
   base.lastWorld = raw.lastWorld ? String(raw.lastWorld) : '';
@@ -97,24 +94,22 @@ PMD.normalizeLedger = function (raw) {
   base.knownWorlds = Array.isArray(raw.knownWorlds) ? raw.knownWorlds.slice() : [];
 
   var curWorld = PMD.getCurrentWorld();
-  if (curWorld && base.knownWorlds.indexOf(curWorld) === -1) {
-    base.knownWorlds.push(curWorld);
-  }
+  if (curWorld && base.knownWorlds.indexOf(curWorld) === -1) base.knownWorlds.push(curWorld);
 
   if (Array.isArray(raw.transactions)) {
     var seen = new Set();
     var clean = [];
     for (var i = 0; i < raw.transactions.length; i++) {
       var tx = raw.transactions[i];
-      if (!tx || typeof tx !== 'object' || !tx.id) continue;
-      if (seen.has(tx.id)) continue;
+      if (!tx || typeof tx !== 'object' || !tx.id || seen.has(tx.id)) continue;
       var delta = Math.round(Number(tx.delta) || 0);
       if (delta === 0) continue;
       seen.add(tx.id);
+      var w = tx.world ? String(tx.world).toLowerCase() : curWorld;
       clean.push({
         id: String(tx.id),
         ts: Number(tx.ts) || Date.now(),
-        world: tx.world ? String(tx.world).toLowerCase() : curWorld,
+        world: w,
         delta: delta,
         balanceAfter: (typeof tx.balanceAfter === 'number' && isFinite(tx.balanceAfter)) ? Math.round(tx.balanceAfter) : null,
         category: PMD.CATEGORY_MAP[tx.category] ? tx.category : 'other',
@@ -122,14 +117,10 @@ PMD.normalizeLedger = function (raw) {
         method: tx.method ? String(tx.method) : '',
         note: tx.note ? String(tx.note) : ''
       });
-      if (tx.world && tx.world !== 'mobil' && base.knownWorlds.indexOf(String(tx.world).toLowerCase()) === -1) {
-        base.knownWorlds.push(String(tx.world).toLowerCase());
-      }
+      if (w && w !== 'mobil' && base.knownWorlds.indexOf(w) === -1) base.knownWorlds.push(w);
     }
     clean.sort(function (a, b) { return b.ts - a.ts; });
-    if (clean.length > PMD.MAX_TRANSACTIONS) {
-      clean.length = PMD.MAX_TRANSACTIONS;
-    }
+    if (clean.length > PMD.MAX_TRANSACTIONS) clean.length = PMD.MAX_TRANSACTIONS;
     base.transactions = clean;
   }
 
@@ -185,9 +176,7 @@ PMD.bridgeRequest = function (action, key, value) {
 PMD.storageGet = async function (key) {
   var res = await PMD.bridgeRequest('get', key);
   if (res && res.ok) {
-    if (res.value !== null && res.value !== undefined) {
-      return res.value;
-    }
+    if (res.value !== null && res.value !== undefined) return res.value;
     var localRaw = localStorage.getItem(key);
     if (localRaw) {
       try {
@@ -198,21 +187,13 @@ PMD.storageGet = async function (key) {
     }
     return null;
   }
-
   var fallback = localStorage.getItem(key);
   if (!fallback) return null;
-  try {
-    return JSON.parse(fallback);
-  } catch (e2) {
-    return null;
-  }
+  try { return JSON.parse(fallback); } catch (e2) { return null; }
 };
 
 PMD.storageSet = async function (key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (e) { /* ignore quota */ }
-
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ }
   var res = await PMD.bridgeRequest('set', key, value);
   return !!(res && res.ok);
 };
@@ -221,7 +202,8 @@ PMD.saveUiPrefs = function () {
   try {
     localStorage.setItem(PMD.getUiPrefsKey(), JSON.stringify({
       period: PMD.uiState.period,
-      includeExternal: PMD.uiState.includeExternal
+      includeExternal: PMD.uiState.includeExternal,
+      includePurchases: PMD.uiState.includePurchases
     }));
   } catch (e) { /* ignore */ }
 };
@@ -234,6 +216,7 @@ PMD.loadUiPrefs = function () {
     if (parsed && typeof parsed === 'object') {
       if (parsed.period && parsed.period !== 'custom') PMD.uiState.period = parsed.period;
       if (typeof parsed.includeExternal === 'boolean') PMD.uiState.includeExternal = parsed.includeExternal;
+      if (typeof parsed.includePurchases === 'boolean') PMD.uiState.includePurchases = parsed.includePurchases;
     }
   } catch (e) { /* ignore */ }
 };
@@ -288,9 +271,7 @@ PMD.makeTxId = function (world, ts, delta) {
   return world + '_' + ts + '_' + delta + '_' + Math.random().toString(36).slice(2, 7);
 };
 
-PMD.pad2 = function (n) {
-  return n < 10 ? '0' + n : String(n);
-};
+PMD.pad2 = function (n) { return n < 10 ? '0' + n : String(n); };
 
 PMD.formatDateTime = function (ts) {
   var d = new Date(ts);
@@ -318,9 +299,7 @@ PMD.formatSigned = function (num) {
   if (num === null || num === undefined || !isFinite(num)) return '0';
   var r = Math.round(num);
   var absStr = Math.abs(r).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-  if (r > 0) return '+' + absStr;
-  if (r < 0) return '-' + absStr;
-  return '0';
+  return r > 0 ? ('+' + absStr) : (r < 0 ? ('-' + absStr) : '0');
 };
 
 PMD.getTodayStats = function () {
@@ -334,16 +313,12 @@ PMD.getTodayStats = function () {
     var tx = txs[i];
     if (tx.ts < startToday) continue;
     if (!PMD.uiState.includeExternal && tx.category === 'external') continue;
+    if (!PMD.uiState.includePurchases && tx.category === 'purchase') continue;
     if (tx.delta > 0) income += tx.delta;
     else if (tx.delta < 0) expense += Math.abs(tx.delta);
     count++;
   }
-  return {
-    income: income,
-    expense: expense,
-    net: income - expense,
-    count: count
-  };
+  return { income: income, expense: expense, net: income - expense, count: count };
 };
 
 PMD.getPeriodBounds = function (period, dateFrom, dateTo) {
@@ -352,29 +327,19 @@ PMD.getPeriodBounds = function (period, dateFrom, dateTo) {
   var fromTs = 0;
   var toTs = Number.MAX_SAFE_INTEGER;
 
-  if (period === 'today') {
-    fromTs = todayStart;
-  } else if (period === 'yesterday') {
-    fromTs = todayStart - 86400000;
-    toTs = todayStart - 1;
-  } else if (period === '7d') {
-    fromTs = todayStart - (6 * 86400000);
-  } else if (period === 'cb11d') {
-    fromTs = todayStart - (10 * 86400000);
-  } else if (period === 'month') {
-    fromTs = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime();
-  } else if (period === 'custom') {
+  if (period === 'today') fromTs = todayStart;
+  else if (period === 'yesterday') { fromTs = todayStart - 86400000; toTs = todayStart - 1; }
+  else if (period === '7d') fromTs = todayStart - (6 * 86400000);
+  else if (period === 'cb11d') fromTs = todayStart - (10 * 86400000);
+  else if (period === 'month') fromTs = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime();
+  else if (period === 'custom') {
     if (dateFrom) {
-      var pFrom = dateFrom.split('-');
-      if (pFrom.length === 3) {
-        fromTs = new Date(Number(pFrom[0]), Number(pFrom[1]) - 1, Number(pFrom[2]), 0, 0, 0, 0).getTime();
-      }
+      var pF = dateFrom.split('-');
+      if (pF.length === 3) fromTs = new Date(Number(pF[0]), Number(pF[1]) - 1, Number(pF[2]), 0, 0, 0, 0).getTime();
     }
     if (dateTo) {
-      var pTo = dateTo.split('-');
-      if (pTo.length === 3) {
-        toTs = new Date(Number(pTo[0]), Number(pTo[1]) - 1, Number(pTo[2]), 23, 59, 59, 999).getTime();
-      }
+      var pT = dateTo.split('-');
+      if (pT.length === 3) toTs = new Date(Number(pT[0]), Number(pT[1]) - 1, Number(pT[2]), 23, 59, 59, 999).getTime();
     }
   }
   return { fromTs: fromTs, toTs: toTs };
@@ -390,7 +355,8 @@ PMD.getFilteredTransactions = function () {
   for (var i = 0; i < txs.length; i++) {
     var tx = txs[i];
     if (tx.ts < bounds.fromTs || tx.ts > bounds.toTs) continue;
-    if (!s.includeExternal && tx.category === 'external') continue;
+    if (!s.includeExternal && tx.category === 'external' && s.category !== 'external') continue;
+    if (!s.includePurchases && tx.category === 'purchase' && s.category !== 'purchase') continue;
     if (s.world !== 'all' && tx.world !== s.world) continue;
     if (s.category !== 'all' && tx.category !== s.category) continue;
     if (s.direction === 'in' && tx.delta <= 0) continue;
@@ -417,12 +383,8 @@ PMD.computeSummary = function (txList) {
     var catId = PMD.CATEGORY_MAP[tx.category] ? tx.category : 'other';
     var wId = tx.world || 'neznámý';
 
-    if (!byCat[catId]) {
-      byCat[catId] = { id: catId, income: 0, expense: 0, net: 0, count: 0 };
-    }
-    if (!byWorld[wId]) {
-      byWorld[wId] = { world: wId, income: 0, expense: 0, net: 0, count: 0 };
-    }
+    if (!byCat[catId]) byCat[catId] = { id: catId, income: 0, expense: 0, net: 0, count: 0 };
+    if (!byWorld[wId]) byWorld[wId] = { world: wId, income: 0, expense: 0, net: 0, count: 0 };
 
     if (tx.delta > 0) {
       income += tx.delta;
@@ -450,12 +412,8 @@ PMD.computeSummary = function (txList) {
     inCount: inCount,
     outCount: outCount,
     totalCount: txList.length,
-    byCategory: Object.values(byCat).sort(function (a, b) {
-      return (b.income + b.expense) - (a.income + a.expense);
-    }),
-    byWorld: Object.values(byWorld).sort(function (a, b) {
-      return b.net - a.net;
-    })
+    byCategory: Object.values(byCat).sort(function (a, b) { return (b.income + b.expense) - (a.income + a.expense); }),
+    byWorld: Object.values(byWorld).sort(function (a, b) { return b.net - a.net; })
   };
 };
 
