@@ -1,0 +1,8 @@
+{
+  "project": "PmDiamanty",
+  "output": "pm-diamanty.js",
+  "sourceDir": "src",
+  "wrapIife": true,
+  "guardFlag": "__PM_DIAMANTY_LOADED__",
+  "banner": "/*\n * PM Diamanty — diamantová pokladna a statistiky všech světů pro Forge Hammer\n * © 2026 Created by Pavel Mareš\n */"
+}
