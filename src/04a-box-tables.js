@@ -5,6 +5,7 @@ var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.rowLimit = 300;
 PMD.editingCatTxId = null;
+PMD.editingWorldTxId = null;
 
 PMD.escHtml = function (val) {
   if (val === null || val === undefined) return '';
@@ -34,12 +35,23 @@ PMD.buildHistoryTableHtml = function (list) {
       }).join('');
       catCell = '<select class="pmd-select pmd-inline-cat" style="padding:1px 4px;font-size:11px;">' + opts + '</select>';
     } else {
-      catCell = '<span class="pmd-cat-badge pmd-change-cat" style="cursor:pointer;" title="Kliknutím změníš kategorii (např. na Nákup za peníze)"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span>' + PMD.escHtml(cat.short) + '</span>';
+      catCell = '<span class="pmd-cat-badge pmd-change-cat" style="cursor:pointer;" title="Kliknutím změníš kategorii (u MOBIL záznamu se automaticky nastaví i aktuální svět)"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span>' + PMD.escHtml(cat.short) + '</span>';
+    }
+    var worldCell = '';
+    if (PMD.editingWorldTxId === tx.id) {
+      var wList = PMD.getAllSelectableWorlds();
+      if (wList.indexOf('mobil') === -1) wList.push('mobil');
+      var wOpts = wList.map(function (w) {
+        return '<option value="' + PMD.escHtml(w) + '"' + (w === tx.world ? ' selected' : '') + '>' + PMD.escHtml(w.toUpperCase()) + '</option>';
+      }).join('');
+      worldCell = '<select class="pmd-select pmd-inline-world" style="padding:1px 4px;font-size:11px;">' + wOpts + '</select>';
+    } else {
+      worldCell = '<span class="pmd-world-badge pmd-change-world" style="cursor:pointer;" title="Kliknutím změníš svět záznamu (např. MOBIL → CZ8)">' + PMD.escHtml(tx.world || '—') + '</span>';
     }
     rows.push(
       '<tr data-txid="' + PMD.escHtml(tx.id) + '">' +
       '<td style="white-space:nowrap;color:#cbd5e1;">' + PMD.formatDateTime(tx.ts) + '</td>' +
-      '<td><span class="pmd-world-badge pmd-jump-world" data-world="' + PMD.escHtml(tx.world || '') + '" style="cursor:pointer;" title="Kliknutím vyfiltruješ tento svět">' + PMD.escHtml(tx.world || '—') + '</span></td>' +
+      '<td>' + worldCell + '</td>' +
       '<td>' + catCell + '</td>' +
       '<td><span class="pmd-detail-link pmd-jump-action" data-action="' + PMD.escHtml(actLbl) + '" title="' + PMD.escHtml(methodTip) + '">' + PMD.escHtml(actLbl) + '</span>' + noteHtml + '</td>' +
       '<td class="pmd-num ' + dCls + '" style="font-weight:700;">' + PMD.formatSigned(tx.delta) + '</td>' +

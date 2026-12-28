@@ -25,6 +25,9 @@ Samostatný rozšiřující modul pro doplněk **Forge Hammer** ve hře **Forge 
 9. `src/04b-box-ui.js` — Okno `PmDiamondsBox` přes `FH.HTML.Box`, KPI karty, filtry a obsluha událostí.
 
 ## Poslední hotové změny
+- **v1.1.1 (2026-12-28):**
+  - Přesné vyhodnocení `ResourceShopService.buyOffer` a `buyResources` podle skutečně nakoupené měny (`responseData.gains.resources` + `postData.requestData` + české názvy z `FH.Goods.Data[id].name`), takže nákupy měny v eventech (např. `-1 190` / `-2 995` dia za Dřevěné zvonky) se 100% zařadí do **`Eventy`** (`Herní událost: Nákup N× <měna>`) i tehdy, když bylo těsně předtím otevřené CB.
+  - Rychlá 1-klik oprava starších `MOBIL` záznamů v tabulce Historie: při přepnutí kategorie z `Mobil / Mimo` např. na `Eventy` se záznamu automaticky přepíše svět z `MOBIL` na aktuální svět (`CZ8`) a vyčistí se obecný popis; navíc přibyla možnost kliknutím na odznak světa v řádku přímo změnit svět libovolného záznamu.
 - **v1.1.0 (2026-12-28):**
   - Globální záchyt všech JSON služeb FoE (`FH.proxy.addHandler('all', 'all')` s přesným odfiltrováním čtecích `get*` dotazů na pozadí) a plné vyhodnocení **`RewardService` (`collectReward` / `collectRewardSet`)** pro 100% rozlišení odměn z CB, Hradu Himedži, Vesmírného transportéru, Létajícího ostrova, Semenné banky, Chrámu relikvií, QI / QI Passu, PvP Arény, Příhod i truhlic z inventáře.
   - Opraveno čtení českých názvů budov při sběru města přes `FH.Main.CityEntities[id].name` a `postData[0].requestData` (Studánka přání, Malá studánka přání, Fontána mládí, Vraní hnízdo aj.), rozlišení **Výzvy Rivala** a názvu úkolu z `FH.Main.Quests`, dvojité rozbalení `PlayerMain` v `ResourceService.getPlayerResourceBag`, množství `N×` v `ItemStoreService.purchaseSlot` a doplnění `GuildRaids*`, `PVPArenaService`, `ResourceShopService`, `ChallengeService`, `AutoAidService`, `OutpostService` a eventových miniher.

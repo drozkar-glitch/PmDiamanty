@@ -17,6 +17,7 @@ PMD.openBox = function () {
   if (!globalThis.FH || !FH.HTML || typeof FH.HTML.Box !== 'function') return;
   PMD.rowLimit = 300;
   PMD.editingCatTxId = null;
+  PMD.editingWorldTxId = null;
   if (!PMD.uiState.dateFrom) PMD.uiState.dateFrom = PMD.toDateInputStr(Date.now() - 10 * 86400000);
   if (!PMD.uiState.dateTo) PMD.uiState.dateTo = PMD.toDateInputStr(Date.now());
   if ($('#PmDiamondsBox').length < 1) {
@@ -269,6 +270,7 @@ PMD.bindBoxEvents = function () {
     PMD.renderDynamicSections();
   });
   $box.on('click.pmd', '.pmd-change-cat', function () {
+    PMD.editingWorldTxId = null;
     PMD.editingCatTxId = $(this).closest('tr').data('txid');
     PMD.renderDynamicSections();
     setTimeout(function () { $('#PmDiamondsBoxBody .pmd-inline-cat').trigger('focus'); }, 0);
@@ -276,16 +278,46 @@ PMD.bindBoxEvents = function () {
   $box.on('change.pmd', '.pmd-inline-cat', function () {
     var txId = $(this).closest('tr').data('txid'), newCat = $(this).val();
     PMD.editingCatTxId = null;
+    var curWorld = PMD.getCurrentWorld();
     PMD.mutateLedger(function (fresh) {
       var target = fresh.transactions.find(function (t) { return t.id === txId; });
       if (!target || !PMD.CATEGORY_MAP[newCat]) return false;
+      var wasExt = (target.category === 'external' || target.world === 'mobil');
       target.category = newCat;
       target.catLocked = true;
+      if (wasExt && newCat !== 'external') {
+        if (target.world === 'mobil' && curWorld) target.world = curWorld;
+        if (!target.detail || /^Změna mimo (prohlížeč|toto okno)/i.test(target.detail)) {
+          if (newCat === 'event') target.detail = target.delta < 0 ? 'Herní událost (Event): Nákup v eventu' : 'Herní událost (Event): Zisk diamantů';
+          else if (newCat === 'cb') target.detail = target.delta < 0 ? 'CB: Výdej v Cechovních bitvách' : 'CB: Odměna za boj';
+          else if (newCat === 'purchase') target.detail = 'Nákup diamantů za peníze';
+          else target.detail = PMD.CATEGORY_MAP[newCat].label;
+        }
+      }
       return true;
     });
   });
   $box.on('blur.pmd', '.pmd-inline-cat', function () {
     if (PMD.editingCatTxId !== null) { PMD.editingCatTxId = null; PMD.renderDynamicSections(); }
+  });
+  $box.on('click.pmd', '.pmd-change-world', function () {
+    PMD.editingCatTxId = null;
+    PMD.editingWorldTxId = $(this).closest('tr').data('txid');
+    PMD.renderDynamicSections();
+    setTimeout(function () { $('#PmDiamondsBoxBody .pmd-inline-world').trigger('focus'); }, 0);
+  });
+  $box.on('change.pmd', '.pmd-inline-world', function () {
+    var txId = $(this).closest('tr').data('txid'), newW = String($(this).val() || '').toLowerCase();
+    PMD.editingWorldTxId = null;
+    PMD.mutateLedger(function (fresh) {
+      var target = fresh.transactions.find(function (t) { return t.id === txId; });
+      if (!target || !newW) return false;
+      target.world = newW;
+      return true;
+    });
+  });
+  $box.on('blur.pmd', '.pmd-inline-world', function () {
+    if (PMD.editingWorldTxId !== null) { PMD.editingWorldTxId = null; PMD.renderDynamicSections(); }
   });
   $box.on('click.pmd', '#pmd-btn-toggle-manual', function () { PMD.uiState.showManualForm = !PMD.uiState.showManualForm; PMD.renderManualForm(); });
   $box.on('click.pmd', '#pmd-man-cancel', function () { PMD.uiState.showManualForm = false; PMD.renderManualForm(); });
