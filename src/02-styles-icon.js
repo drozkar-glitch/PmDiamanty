@@ -374,6 +374,43 @@ PMD.injectStyles = function () {
       flex-wrap: wrap;
       gap: 6px;
     }
+
+    .pmd-action-filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(14, 165, 233, 0.22);
+      border: 1px solid #38bdf8;
+      color: #e0f2fe;
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .pmd-action-filter-x {
+      background: transparent;
+      border: none;
+      color: #bae6fd;
+      cursor: pointer;
+      font-weight: 800;
+      padding: 0 2px;
+      font-size: 12px;
+    }
+
+    .pmd-action-filter-x:hover {
+      color: #fca5a5;
+    }
+
+    .pmd-detail-link {
+      cursor: pointer;
+      border-bottom: 1px dotted rgba(148, 163, 184, 0.45);
+    }
+
+    .pmd-detail-link:hover {
+      color: #7dd3fc;
+      border-bottom-color: #7dd3fc;
+    }
   `;
 
   var styleEl = document.createElement('style');

@@ -3,19 +3,6 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.rowLimit = 300;
-PMD.editingCatTxId = null;
-
-PMD.escHtml = function (val) {
-  if (val === null || val === undefined) return '';
-  return String(val)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-};
-
 PMD.toggleBox = function () {
   if (!globalThis.jQuery) return;
   if ($('#PmDiamondsBox').length > 0) {
@@ -65,10 +52,18 @@ PMD.syncWorldSelectOptions = function () {
   var $sel = $('#pmd-world-select');
   if ($sel.length === 0) return;
   var worlds = PMD.getAllSelectableWorlds(), currentVal = PMD.uiState.world;
+  var mainW = PMD.getMainWorldCode();
+  var realWorlds = worlds.filter(function (w) { return w !== 'mobil'; });
   var html = ['<option value="all">🌍 Všechny světy (' + worlds.length + ')</option>'];
+  if (realWorlds.length >= 2) {
+    html.push('<option value="main_h"' + (currentVal === 'main_h' ? ' selected' : '') + '>⭐ Hlavní svět (' + mainW.toUpperCase() + ')</option>');
+    html.push('<option value="farms"' + (currentVal === 'farms' ? ' selected' : '') + '>🌾 Farma (světy mimo ' + mainW.toUpperCase() + ')</option>');
+  }
   for (var i = 0; i < worlds.length; i++) {
     var w = worlds[i];
-    var label = w === 'mobil' ? '📱 MOBIL (mimo prohlížeč)' : ('🌍 ' + w.toUpperCase());
+    var label = w === 'mobil'
+      ? '📱 MOBIL (mimo prohlížeč)'
+      : ('🌍 ' + w.toUpperCase() + (w === mainW ? ' ⭐' : ''));
     html.push('<option value="' + PMD.escHtml(w) + '"' + (currentVal === w ? ' selected' : '') + '>' + PMD.escHtml(label) + '</option>');
   }
   $sel.html(html.join(''));
@@ -99,6 +94,7 @@ PMD.buildBoxSkeleton = function () {
     '      <span>–</span>',
     '      <input type="date" id="pmd-date-to" class="pmd-input" value="' + PMD.escHtml(s.dateTo) + '" />',
     '    </span>',
+    '    <span id="pmd-action-chip-wrap"></span>',
     '  </div>',
     '  <div class="pmd-filter-row">',
     '    <select id="pmd-world-select" class="pmd-select"></select>',
@@ -163,7 +159,15 @@ PMD.renderDynamicSections = function () {
   var syncInfo = PMD.bridgeActive
     ? ('🟢 Společná pokladna všech světů • Aktuální svět: ' + PMD.getCurrentWorld().toUpperCase())
     : ('🟡 Lokální režim světa ' + PMD.getCurrentWorld().toUpperCase());
-  $('#pmd-sync-label').text(syncInfo + ' • © 2026 Created by Pavel Mareš');
+  $('#pmd-sync-label').text(syncInfo + ' • v' + PMD.VERSION + ' • © 2026 Created by Pavel Mareš');
+
+  var actF = (PMD.uiState.actionFilter || '').trim();
+  var $chipWrap = $('#pmd-action-chip-wrap');
+  if ($chipWrap.length > 0) {
+    $chipWrap.html(actF
+      ? ('<span class="pmd-action-filter-chip">🔍 Akce: ' + PMD.escHtml(actF) + '<button type="button" class="pmd-action-filter-x" id="pmd-clear-action" title="Zrušit filtr akce">✖</button></span>')
+      : '');
+  }
 
   var netCls = summary.net > 0 ? 'pmd-pos' : (summary.net < 0 ? 'pmd-neg' : '');
   var kpiHtml = [
@@ -181,144 +185,19 @@ PMD.renderDynamicSections = function () {
     '<div class="pmd-tabs-bar">',
     '  <div class="pmd-tabs-left">',
     '    <button type="button" class="pmd-tab-btn' + (tab === 'history' ? ' active' : '') + '" data-tab="history">📜 Historie (' + filtered.length + ')</button>',
+    '    <button type="button" class="pmd-tab-btn' + (tab === 'actions' ? ' active' : '') + '" data-tab="actions">🔍 Podle akce (' + summary.byAction.length + ')</button>',
     '    <button type="button" class="pmd-tab-btn' + (tab === 'categories' ? ' active' : '') + '" data-tab="categories">📊 Podle kategorií (' + summary.byCategory.length + ')</button>',
     '    <button type="button" class="pmd-tab-btn' + (tab === 'worlds' ? ' active' : '') + '" data-tab="worlds">🌍 Podle světů (' + summary.byWorld.length + ')</button>',
     '  </div>',
     '  <div><button type="button" class="pmd-pill" id="pmd-btn-toggle-manual">➕ Ruční zápis</button></div>',
     '</div>'
   ].join('');
-  var bodyHtml = tab === 'categories'
-    ? PMD.buildCategoriesTableHtml(summary)
-    : (tab === 'worlds' ? PMD.buildWorldsTableHtml(summary) : PMD.buildHistoryTableHtml(filtered));
+  var bodyHtml = tab === 'actions'
+    ? PMD.buildActionsTableHtml(summary)
+    : (tab === 'categories'
+      ? PMD.buildCategoriesTableHtml(summary)
+      : (tab === 'worlds' ? PMD.buildWorldsTableHtml(summary) : PMD.buildHistoryTableHtml(filtered)));
   $('#pmd-content-area').html(tabsHtml + bodyHtml);
-};
-
-PMD.buildHistoryTableHtml = function (list) {
-  if (list.length === 0) {
-    return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">Žádné diamantové pohyby pro zvolený filtr. Jakmile ve hře získáš nebo utratíš diamanty, záznam se sem okamžitě připíše.</div>';
-  }
-  var max = Math.min(list.length, PMD.rowLimit), rows = [];
-  for (var i = 0; i < max; i++) {
-    var tx = list[i], cat = PMD.CATEGORY_MAP[tx.category] || PMD.CATEGORY_MAP.other;
-    var dCls = tx.delta > 0 ? 'pmd-pos' : 'pmd-neg';
-    var noteHtml = tx.note ? (' <span style="color:#fde047;">[' + PMD.escHtml(tx.note) + ']</span>') : '';
-    var methodTip = tx.method ? (' title="Služba FoE: ' + PMD.escHtml(tx.method) + '"') : '';
-    var catCell = '';
-    if (PMD.editingCatTxId === tx.id) {
-      var opts = PMD.CATEGORIES.map(function (c) {
-        return '<option value="' + c.id + '"' + (c.id === tx.category ? ' selected' : '') + '>' + PMD.escHtml(c.short) + '</option>';
-      }).join('');
-      catCell = '<select class="pmd-select pmd-inline-cat" style="padding:1px 4px;font-size:11px;">' + opts + '</select>';
-    } else {
-      catCell = '<span class="pmd-cat-badge pmd-change-cat" style="cursor:pointer;" title="Kliknutím změníš kategorii (např. na Nákup za peníze)"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span>' + PMD.escHtml(cat.short) + '</span>';
-    }
-    rows.push(
-      '<tr data-txid="' + PMD.escHtml(tx.id) + '">' +
-      '<td style="white-space:nowrap;color:#cbd5e1;">' + PMD.formatDateTime(tx.ts) + '</td>' +
-      '<td><span class="pmd-world-badge">' + PMD.escHtml(tx.world || '—') + '</span></td>' +
-      '<td>' + catCell + '</td>' +
-      '<td' + methodTip + '>' + PMD.escHtml(tx.detail || cat.label) + noteHtml + '</td>' +
-      '<td class="pmd-num ' + dCls + '" style="font-weight:700;">' + PMD.formatSigned(tx.delta) + '</td>' +
-      '<td class="pmd-num pmd-muted">' + (tx.balanceAfter !== null ? PMD.formatNum(tx.balanceAfter) : '—') + '</td>' +
-      '<td style="white-space:nowrap;text-align:right;">' +
-        '<button type="button" class="pmd-icon-btn pmd-edit-note" title="Upravit poznámku">✏️</button>' +
-        '<button type="button" class="pmd-icon-btn pmd-del-tx" title="Smazat záznam">🗑️</button>' +
-      '</td></tr>'
-    );
-  }
-  var moreBtn = list.length > max
-    ? '<div style="padding:8px;text-align:center;"><button type="button" class="pmd-pill" id="pmd-load-more">Zobrazit další (' + (list.length - max) + ' zbývá)</button></div>'
-    : '';
-  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Datum a čas</th><th>Svět</th><th>Kategorie</th><th>Detail akce</th><th class="pmd-num">Změna</th><th class="pmd-num">Zůstatek</th><th></th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + moreBtn + '</div>';
-};
-
-PMD.buildCategoriesTableHtml = function (summary) {
-  var list = summary.byCategory;
-  if (list.length === 0) return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">V tomto období zatím nejsou žádná data.</div>';
-  var maxVolume = 1;
-  for (var i = 0; i < list.length; i++) {
-    var vol = list[i].income + list[i].expense;
-    if (vol > maxVolume) maxVolume = vol;
-  }
-  var rows = list.map(function (item) {
-    var cat = PMD.CATEGORY_MAP[item.id] || PMD.CATEGORY_MAP.other;
-    var pct = Math.max(4, Math.round(((item.income + item.expense) / maxVolume) * 100));
-    var nCls = item.net > 0 ? 'pmd-pos' : (item.net < 0 ? 'pmd-neg' : '');
-    return '<tr class="pmd-jump-cat" data-cat="' + PMD.escHtml(item.id) + '" style="cursor:pointer;" title="Kliknutím vyfiltruješ historii této kategorie">' +
-      '<td><span class="pmd-cat-badge"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span><b>' + PMD.escHtml(cat.label) + '</b></span></td>' +
-      '<td><span class="pmd-bar-track"><span class="pmd-bar-fill" style="width:' + pct + '%;background:' + cat.color + ';"></span></span></td>' +
-      '<td class="pmd-num">' + item.count + '×</td>' +
-      '<td class="pmd-num pmd-pos">+' + PMD.formatNum(item.income) + '</td>' +
-      '<td class="pmd-num pmd-neg">-' + PMD.formatNum(item.expense) + '</td>' +
-      '<td class="pmd-num ' + nCls + '" style="font-weight:700;">' + PMD.formatSigned(item.net) + '</td></tr>';
-  });
-  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Kategorie</th><th>Objem</th><th class="pmd-num">Počet</th><th class="pmd-num">Příjem</th><th class="pmd-num">Výdej</th><th class="pmd-num">Čistá bilance</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
-};
-
-PMD.buildWorldsTableHtml = function (summary) {
-  var list = summary.byWorld;
-  if (list.length === 0) return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">V tomto období zatím nejsou žádná data po světech.</div>';
-  var rows = list.map(function (w) {
-    var nCls = w.net > 0 ? 'pmd-pos' : (w.net < 0 ? 'pmd-neg' : '');
-    var label = w.world === 'mobil' ? 'MOBIL (mimo prohlížeč)' : w.world.toUpperCase();
-    return '<tr class="pmd-jump-world" data-world="' + PMD.escHtml(w.world) + '" style="cursor:pointer;" title="Kliknutím zobrazíš pohyby tohoto světa">' +
-      '<td><span class="pmd-world-badge">' + PMD.escHtml(label) + '</span></td>' +
-      '<td class="pmd-num">' + w.count + '×</td>' +
-      '<td class="pmd-num pmd-pos">+' + PMD.formatNum(w.income) + '</td>' +
-      '<td class="pmd-num pmd-neg">-' + PMD.formatNum(w.expense) + '</td>' +
-      '<td class="pmd-num ' + nCls + '" style="font-weight:700;">' + PMD.formatSigned(w.net) + '</td></tr>';
-  });
-  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Svět</th><th class="pmd-num">Počet akcí</th><th class="pmd-num">Příjem</th><th class="pmd-num">Výdej</th><th class="pmd-num">Čistá bilance</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
-};
-
-PMD.downloadBlob = function (blob, filename) {
-  if (globalThis.FH && FH.Main && typeof FH.Main.ExportFile === 'function') {
-    FH.Main.ExportFile(blob, filename);
-    return;
-  }
-  var url = URL.createObjectURL(blob), a = document.createElement('a');
-  a.href = url; a.download = filename;
-  document.body.appendChild(a); a.click();
-  setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 500);
-};
-
-PMD.exportCsv = function () {
-  var list = PMD.getFilteredTransactions();
-  var lines = ['Datum a cas;Svet;Kategorie;Detail;Poznamka;Zmena;Zustatek;Sluzba FoE'];
-  var cleanCell = function (s) { return '"' + String(s || '').replace(/"/g, '""') + '"'; };
-  for (var i = 0; i < list.length; i++) {
-    var tx = list[i], cat = PMD.CATEGORY_MAP[tx.category] || PMD.CATEGORY_MAP.other;
-    lines.push([cleanCell(PMD.formatDateTime(tx.ts)), cleanCell((tx.world || '').toUpperCase()), cleanCell(cat.label), cleanCell(tx.detail), cleanCell(tx.note), tx.delta, tx.balanceAfter !== null ? tx.balanceAfter : '', cleanCell(tx.method)].join(';'));
-  }
-  PMD.downloadBlob(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), 'pm-diamanty-' + PMD.toDateInputStr(Date.now()) + '.csv');
-};
-
-PMD.exportJson = function () {
-  PMD.downloadBlob(new Blob([JSON.stringify(PMD.ledger, null, 2)], { type: 'application/json;charset=utf-8' }), 'pm-diamanty-zaloha-' + PMD.toDateInputStr(Date.now()) + '.json');
-};
-
-PMD.importJsonFile = function (file) {
-  if (!file) return;
-  var reader = new FileReader();
-  reader.onload = function (evt) {
-    try {
-      var incoming = PMD.normalizeLedger(JSON.parse(evt.target.result));
-      PMD.mutateLedger(function (fresh) {
-        var existingIds = new Set(fresh.transactions.map(function (t) { return t.id; })), added = 0;
-        for (var i = 0; i < incoming.transactions.length; i++) {
-          var tx = incoming.transactions[i];
-          if (!existingIds.has(tx.id)) { fresh.transactions.push(tx); existingIds.add(tx.id); added++; }
-        }
-        for (var w = 0; w < incoming.knownWorlds.length; w++) {
-          if (fresh.knownWorlds.indexOf(incoming.knownWorlds[w]) === -1) fresh.knownWorlds.push(incoming.knownWorlds[w]);
-        }
-        if (fresh.lastBalance === null && incoming.lastBalance !== null) fresh.lastBalance = incoming.lastBalance;
-        alert('Import dokončen. Přidáno nových záznamů: ' + added);
-        return true;
-      });
-    } catch (e) { alert('Soubor se nepodařilo načíst — neplatný JSON formát.'); }
-  };
-  reader.readAsText(file, 'UTF-8');
 };
 
 PMD.bindBoxEvents = function () {
@@ -338,7 +217,12 @@ PMD.bindBoxEvents = function () {
   });
   $box.on('change.pmd', '#pmd-world-select', function () { PMD.uiState.world = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
   $box.on('change.pmd', '#pmd-dir-select', function () { PMD.uiState.direction = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
-  $box.on('change.pmd', '#pmd-cat-select', function () { PMD.uiState.category = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
+  $box.on('change.pmd', '#pmd-cat-select', function () {
+    PMD.uiState.category = $(this).val();
+    PMD.uiState.actionFilter = '';
+    PMD.rowLimit = 300;
+    PMD.renderDynamicSections();
+  });
   $box.on('input.pmd', '#pmd-search-input', function () { PMD.uiState.search = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
   $box.on('change.pmd', '#pmd-inc-ext', function () {
     PMD.uiState.includeExternal = $(this).prop('checked');
@@ -352,13 +236,37 @@ PMD.bindBoxEvents = function () {
   $box.on('click.pmd', '#pmd-load-more', function () { PMD.rowLimit += 300; PMD.renderDynamicSections(); });
   $box.on('click.pmd', '.pmd-jump-cat', function () {
     var catId = $(this).data('cat');
-    PMD.uiState.category = catId; PMD.uiState.activeTab = 'history';
-    $('#pmd-cat-select').val(catId); PMD.renderDynamicSections();
+    PMD.uiState.category = catId;
+    PMD.uiState.actionFilter = '';
+    PMD.uiState.activeTab = 'history';
+    $('#pmd-cat-select').val(catId);
+    PMD.renderDynamicSections();
+  });
+  $box.on('click.pmd', '.pmd-jump-action', function () {
+    var act = String($(this).attr('data-action') || '');
+    var catId = String($(this).attr('data-cat') || '');
+    if (!act) return;
+    PMD.uiState.actionFilter = (PMD.uiState.actionFilter === act && PMD.uiState.activeTab === 'history') ? '' : act;
+    if (catId && PMD.CATEGORY_MAP[catId]) {
+      PMD.uiState.category = catId;
+      $('#pmd-cat-select').val(catId);
+    }
+    PMD.uiState.activeTab = 'history';
+    PMD.rowLimit = 300;
+    PMD.renderDynamicSections();
+  });
+  $box.on('click.pmd', '#pmd-clear-action', function () {
+    PMD.uiState.actionFilter = '';
+    PMD.rowLimit = 300;
+    PMD.renderDynamicSections();
   });
   $box.on('click.pmd', '.pmd-jump-world', function () {
     var wId = $(this).data('world');
-    PMD.uiState.world = wId; PMD.uiState.activeTab = 'history';
-    $('#pmd-world-select').val(wId); PMD.renderDynamicSections();
+    if (!wId) return;
+    PMD.uiState.world = wId;
+    PMD.uiState.activeTab = 'history';
+    $('#pmd-world-select').val(wId);
+    PMD.renderDynamicSections();
   });
   $box.on('click.pmd', '.pmd-change-cat', function () {
     PMD.editingCatTxId = $(this).closest('tr').data('txid');
@@ -372,6 +280,7 @@ PMD.bindBoxEvents = function () {
       var target = fresh.transactions.find(function (t) { return t.id === txId; });
       if (!target || !PMD.CATEGORY_MAP[newCat]) return false;
       target.category = newCat;
+      target.catLocked = true;
       return true;
     });
   });
@@ -388,7 +297,7 @@ PMD.bindBoxEvents = function () {
     var curWorld = PMD.getCurrentWorld(), ts = Date.now();
     PMD.uiState.showManualForm = false; PMD.renderManualForm();
     PMD.mutateLedger(function (fresh) {
-      fresh.transactions.unshift({ id: PMD.makeTxId(curWorld, ts, delta), ts: ts, world: curWorld, delta: delta, balanceAfter: fresh.lastBalance, category: cat, detail: detail, method: 'Manual.entry', note: '' });
+      fresh.transactions.unshift({ id: PMD.makeTxId(curWorld, ts, delta), ts: ts, world: curWorld, delta: delta, balanceAfter: fresh.lastBalance, category: cat, detail: detail, method: 'Manual.entry', note: '', catLocked: true });
       return true;
     });
   });

@@ -1,22 +1,32 @@
-# PmDiamanty (`pm-diamanty.js`) — Projektový deník
+# PmDiamanty (`pm-diamanty.js`) — Projektový deník (`GEMINI.md`)
 
 - **Autor:** © 2026 Created by Pavel Mareš
 - **Typ projektu ve Staviteli:** `js_bundle` (`📜 JS Skript / Doplněk`)
-- **Výstupní soubor:** `pm-diamanty.js` (vkládaný do `D:\ForgeHammer\js\pm-diamanty.js` přes `js/inject.js` a `Install-ForgeHammerUpdater.ps1`)
+- **Výstupní soubor:** `pm-diamanty.js` (publikovaný přes GitHub; do `D:\ForgeHammer\js\pm-diamanty.js` jej stahuje automatický aktualizátor `Update-ForgeHammer.ps1` / `forge_hammer_sync.py`)
+
+> **DŮLEŽITÉ PRAVIDLO PROSTŘEDÍ:** Do složky originálního doplňku **`D:\ForgeHammer`** (`[JEN ČÍST] ForgeHammer`) se z VS Code ani z AI skriptů **nikdy nesmí přímo zapisovat** — slouží výhradně ke čtení referenčního kódu Forge Hammeru. Veškeré změny se dělají pouze zde v `d:\VSProjekty\PmDiamanty` a odesílají na GitHub.
 
 ## Co projekt dělá
 Samostatný rozšiřující modul pro doplněk **Forge Hammer** ve hře **Forge of Empires**, který v reálném čase sleduje, kategorizuje a sčítá veškeré příjmy (`+`) a výdaje (`-`) diamantů (`resources.premium`) napříč **všemi světy účtu současně**.
 
 - Integruje vlastní tlačítko s **3D ikonou diamantu bez textu** přímo do postranního panelu Forge Hammeru (`FH.menu`) i do mřížky `Nastavení -> Obecné -> Obsah nabídky` (`#setting-pmDiamonds-Btn`).
 - V odznáčku (`#pm-diamonds-counter`) přímo na ikoně v liště ukazuje živou **dnešní čistou bilanci** (zeleně `+`, modře `0`, červeně `-`) s automatickým nulováním o půlnoci.
-- Přes `window.postMessage` most v `js/inject.js` ukládá data do společného `chrome.storage.local` rozšíření, takže všechny otevřené světy (`cz1`, `cz2`, `cz8`, ...) sdílejí jednu společnou pokladnu v reálném čase bez falešných duplicit.
+- Přes `window.postMessage` most v `js/inject.js` ukládá data do společného `chrome.storage.local` rozšíření, takže všechny otevřené světy (`cz1`–`cz8`, ...) sdílejí jednu společnou pokladnu v reálném čase bez falešných duplicit.
 
 ## Architektura modulů (`src/*.js`)
 1. `bundle.json` — Konfigurace spojování do `pm-diamanty.js` s IIFE obálkou a pojistkou `__PM_DIAMANTY_LOADED__`.
-2. `src/01-state-bridge.js` — Datový model pokladny, `postMessage` most na `chrome.storage.local`, živá synchronizace mezi panely, kategorie vč. `Nákup za peníze` (`purchase`) a filtry (`includeExternal`, `includePurchases`).
-3. `src/02-styles-icon.js` — Vektorová 3D ikona diamantu (data URI bez textu) a CSS styly pro postranní panel, nastavení i okno `FH.HTML.Box`.
-4. `src/03-proxy-menu.js` — Vícevrstvé čtení diamantů (`FH.RessourceStock.premium` + `ResourcesUpdated`, `StartupService.getData`, `ResourceService`, `addRawHandler`, `addRawWsHandler` a explicitní `FH.proxy.addHandler(service, 'all', ...)`), přesná klasifikace `ItemStoreService.purchaseSlot` (CB obchod, QI, Expedice, Eventy) a registrace `pmDiamonds` do `FH.menu`.
-5. `src/04-box-ui.js` — Nativní okno `PmDiamondsBox` přes `FH.HTML.Box` (4 KPI karty, rychlé filtry období/světa/směru/kategorie, přepínače `Mobil` a `Nákupy`, klikací změna kategorie přímo v tabulce Historie, poznámky, ruční zápis, Export CSV s UTF-8 BOM, záloha a import JSON).
+2. `src/01-state-bridge.js` — Datový model pokladny, `postMessage` most na `chrome.storage.local`, kategorie vč. `Velkolepé budovy (VB bonusy)` (`gb`) a `Nákup za peníze` (`purchase`) a zpětné dočištění starých záznamů z `Ostatní`.
+3. `src/01b-stats-filters.js` — Časová období, filtry světů (`⭐ Hlavní svět CZ8` / `🌾 Farma`), filtr konkrétní akce (`actionFilter`) a výpočet souhrnů (`byCategory`, `byAction`, `byWorld`).
+4. `src/02-styles-icon.js` — Vektorová 3D ikona diamantu (data URI bez textu) a CSS styly pro postranní panel, nastavení i okno `FH.HTML.Box`.
+5. `src/03a1-noise-buildings.js` — Filtr šumových a čtecích `get*` paketů FoE, sledování kontextu a přesné čtení českých názvů budov při sběru města z `FH.Main.CityEntities` + `postData[0].requestData`.
+6. `src/03a2-classifier.js` — Klasifikátor paketů FoE (`RewardService.collectReward` / `collectRewardSet`, Výzva Rivala a úkoly z `FH.Main.Quests`, `GuildRaids*`, `PVPArenaService`, `ResourceShopService`, kontrola `PlayerMain` u `ResourceService.getPlayerResourceBag` a množství `N×` u `ItemStoreService.purchaseSlot`).
+7. `src/03b-proxy-menu.js` — Globální záchyt všech JSON paketů přes `FH.proxy.addHandler('all', 'all', ...)` + `addWsHandler('all', 'all', ...)`, napojení na `ResourcesUpdated` a registrace tlačítka `pmDiamonds` do `FH.menu`.
+8. `src/04a-box-tables.js` — HTML tabulky pro 4 záložky (`📜 Historie`, `🔍 Podle akce`, `📊 Podle kategorií`, `🌍 Podle světů`) a export/import CSV + JSON.
+9. `src/04b-box-ui.js` — Okno `PmDiamondsBox` přes `FH.HTML.Box`, KPI karty, filtry a obsluha událostí.
 
 ## Poslední hotové změny
-- **v1.0.1 (2026-12):** Oprava registrace síťových handlerů na dvoupaměťové `FH.proxy.addHandler(service, 'all', ...)` + přímé napojení na `FH.RessourceStock.premium` a `ResourcesUpdated` pro okamžité načtení stavu hned po `F5`; přidána přesná detekce herních obchodů `ItemStoreService` (CB obchod atd.), kategorie `Nákup za peníze` s přepínačem `Nákupy` a rychlá změna kategorie kliknutím na štítek v tabulce Historie.
+- **v1.1.0 (2026-12-28):**
+  - Globální záchyt všech JSON služeb FoE (`FH.proxy.addHandler('all', 'all')` s přesným odfiltrováním čtecích `get*` dotazů na pozadí) a plné vyhodnocení **`RewardService` (`collectReward` / `collectRewardSet`)** pro 100% rozlišení odměn z CB, Hradu Himedži, Vesmírného transportéru, Létajícího ostrova, Semenné banky, Chrámu relikvií, QI / QI Passu, PvP Arény, Příhod i truhlic z inventáře.
+  - Opraveno čtení českých názvů budov při sběru města přes `FH.Main.CityEntities[id].name` a `postData[0].requestData` (Studánka přání, Malá studánka přání, Fontána mládí, Vraní hnízdo aj.), rozlišení **Výzvy Rivala** a názvu úkolu z `FH.Main.Quests`, dvojité rozbalení `PlayerMain` v `ResourceService.getPlayerResourceBag`, množství `N×` v `ItemStoreService.purchaseSlot` a doplnění `GuildRaids*`, `PVPArenaService`, `ResourceShopService`, `ChallengeService`, `AutoAidService`, `OutpostService` a eventových miniher.
+  - Přidána kategorie **`Velkolepé budovy (VB bonusy)`**, automatické zpětné přeřazení dřívějších záznamů z `Ostatní` (s respektováním ručně uzamčených kategorií `catLocked`), nová záložka **`🔍 Podle akce`** s proklikem na filtr konkrétní akce a rychlé filtry **`⭐ Hlavní svět (CZ8)`** / **`🌾 Farma (světy mimo CZ8)`**.
+- **v1.0.1 (2026-12):** Oprava registrace síťových handlerů, přímé napojení na `FH.RessourceStock.premium` a `ResourcesUpdated`, detekce herních obchodů `ItemStoreService`, kategorie `Nákup za peníze` a rychlá změna kategorie kliknutím na štítek v tabulce Historie.

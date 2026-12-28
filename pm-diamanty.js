@@ -9,7 +9,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.0.1';
+PMD.VERSION = '1.1.0';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 
@@ -17,12 +17,13 @@ PMD.CATEGORIES = [
   { id: 'cb', label: 'Cechovní bitvy (CB)', short: 'CB', color: '#f59e0b' },
   { id: 'ge', label: 'Cechovní expedice (GE)', short: 'Expedice', color: '#10b981' },
   { id: 'qi', label: 'Kvantové invaze (QI)', short: 'QI', color: '#38bdf8' },
+  { id: 'gb', label: 'Velkolepé budovy (VB bonusy)', short: 'VB bonusy', color: '#818cf8' },
   { id: 'city', label: 'Město a sběr produkce', short: 'Město / Sběr', color: '#a3e635' },
-  { id: 'quest', label: 'Úkoly a příběh', short: 'Úkoly', color: '#c084fc' },
+  { id: 'quest', label: 'Úkoly, Rival a Denní výzva', short: 'Úkoly / Výzvy', color: '#c084fc' },
   { id: 'incident', label: 'Příhody v okolí města', short: 'Příhody', color: '#2dd4bf' },
-  { id: 'castle_map', label: 'Hradní systém a Mapa', short: 'Hrad / Mapa', color: '#fb923c' },
+  { id: 'castle_map', label: 'Hrad, Mapa území a Osady', short: 'Hrad / Mapa', color: '#fb923c' },
   { id: 'event', label: 'Herní události (Eventy)', short: 'Eventy', color: '#f472b6' },
-  { id: 'combat', label: 'Boj, PvP a vyjednávání', short: 'Boj / Vyjedn.', color: '#ef4444' },
+  { id: 'combat', label: 'Boj, PvP a vyjednávání', short: 'Boj / PvP', color: '#ef4444' },
   { id: 'shop', label: 'Stavba, rozšíření a obchod', short: 'Obchod / Stavba', color: '#94a3b8' },
   { id: 'purchase', label: 'Nákup za peníze', short: 'Nákup (Kč)', color: '#60a5fa' },
   { id: 'external', label: 'Mimo prohlížeč (mobil)', short: 'Mobil / Mimo', color: '#64748b' },
@@ -48,6 +49,7 @@ PMD.uiState = {
   world: 'all',
   direction: 'all',
   category: 'all',
+  actionFilter: '',
   includeExternal: true,
   includePurchases: true,
   search: '',
@@ -56,7 +58,7 @@ PMD.uiState = {
 
 PMD.createEmptyLedger = function () {
   return {
-    version: 1,
+    version: 2,
     lastBalance: null,
     lastUpdatedTs: 0,
     lastWorld: '',
@@ -80,12 +82,46 @@ PMD.getMarketCode = function () {
   return (m && m[0]) ? m[0] : 'default';
 };
 
+PMD.getMainWorldCode = function () {
+  var mkt = PMD.getMarketCode();
+  return mkt === 'cz' ? 'cz8' : (mkt + '8');
+};
+
 PMD.getStorageKey = function () {
   return 'PmDiamanty_Ledger_' + PMD.getMarketCode();
 };
 
 PMD.getUiPrefsKey = function () {
   return 'PmDiamanty_UiPrefs_' + PMD.getMarketCode();
+};
+
+PMD.reclassifyLegacyTx = function (cat, detail, method, delta, catLocked) {
+  if (catLocked) return { category: cat, detail: detail };
+  var m = String(method || ''), d = String(detail || '');
+  if ((cat === 'city' || cat === 'combat') && /Hrad Himedži|Vesmírný transportér|Semenná banka|Létající ostrov/i.test(d)) {
+    return { category: 'gb', detail: d.indexOf('VB:') === 0 ? d : ('VB: ' + d.replace(/^Sběr produkce:\s*/i, '')) };
+  }
+  if (cat !== 'other' || !m) return { category: cat, detail: detail };
+  var cls = m.split('.')[0] || '', mth = m.split('.')[1] || '';
+  if (/^PVPArenaService$/i.test(cls)) return { category: 'combat', detail: delta > 0 ? 'PvP Aréna: Odměna' : 'PvP Aréna: Výdej diamantů' };
+  if (/^GuildRaids/i.test(cls)) return { category: 'qi', detail: delta > 0 ? 'QI: Odměna z Kvantových invazí' : 'QI: Výdej v Kvantových invazích' };
+  if (cls === 'ChallengeService') return { category: 'quest', detail: delta > 0 ? 'Denní výzva: Odměna' : 'Denní výzva: Výdej' };
+  if (cls === 'AutoAidService') return { category: 'gb', detail: 'VB: Semenná banka (pomoc hráčům)' };
+  if (cls === 'OutpostService' || cls === 'AdvancementService') {
+    return delta > 0
+      ? { category: 'gb', detail: 'VB: Létající ostrov / Kulturní osada' }
+      : { category: 'castle_map', detail: 'Kulturní osada: Výdej diamantů' };
+  }
+  if (cls === 'ResourceShopService') return { category: 'shop', detail: 'Dokoupení chybějících surovin / pokusů' };
+  if (cls === 'ItemAuctionService') return { category: 'shop', detail: 'Starožitník (aukce)' };
+  if (cls === 'BoostService') return { category: 'shop', detail: 'Nákup / aktivace bonusu' };
+  if (cls === 'CityReconstructionService') return { category: 'city', detail: 'Přestavba města' };
+  if (cls === 'InventoryService' && mth === 'useItem') return { category: 'city', detail: 'Inventář: Otevření truhly / balíčku' };
+  if (/Event|Minigame|BoardGame|PopGame|PresentGame|MergerGame|CardGame|IdleGame|WorldChallenge|GrandPrize|TimedSpecialReward/i.test(cls)) {
+    return { category: 'event', detail: delta > 0 ? 'Herní událost (Event): Zisk diamantů' : 'Herní událost (Event): Nákup v eventu' };
+  }
+  if (cls === 'RewardService') return { category: delta > 0 ? 'quest' : 'other', detail: delta > 0 ? 'Herní odměna (RewardService)' : d };
+  return { category: cat, detail: detail };
 };
 
 PMD.normalizeLedger = function (raw) {
@@ -112,17 +148,24 @@ PMD.normalizeLedger = function (raw) {
       if (delta === 0) continue;
       seen.add(tx.id);
       var w = tx.world ? String(tx.world).toLowerCase() : curWorld;
-      clean.push({
+      var rawCat = PMD.CATEGORY_MAP[tx.category] ? tx.category : 'other';
+      var rawDetail = tx.detail ? String(tx.detail) : '';
+      var rawMethod = tx.method ? String(tx.method) : '';
+      var catLocked = Boolean(tx.catLocked);
+      var upgraded = PMD.reclassifyLegacyTx(rawCat, rawDetail, rawMethod, delta, catLocked);
+      var item = {
         id: String(tx.id),
         ts: Number(tx.ts) || Date.now(),
         world: w,
         delta: delta,
         balanceAfter: (typeof tx.balanceAfter === 'number' && isFinite(tx.balanceAfter)) ? Math.round(tx.balanceAfter) : null,
-        category: PMD.CATEGORY_MAP[tx.category] ? tx.category : 'other',
-        detail: tx.detail ? String(tx.detail) : '',
-        method: tx.method ? String(tx.method) : '',
+        category: PMD.CATEGORY_MAP[upgraded.category] ? upgraded.category : 'other',
+        detail: upgraded.detail,
+        method: rawMethod,
         note: tx.note ? String(tx.note) : ''
-      });
+      };
+      if (catLocked) item.catLocked = true;
+      clean.push(item);
       if (w && w !== 'mobil' && base.knownWorlds.indexOf(w) === -1) base.knownWorlds.push(w);
     }
     clean.sort(function (a, b) { return b.ts - a.ts; });
@@ -232,7 +275,9 @@ PMD.initStorage = async function () {
   var raw = await PMD.storageGet(PMD.getStorageKey());
   PMD.ledger = PMD.normalizeLedger(raw);
   var curWorld = PMD.getCurrentWorld();
-  if (curWorld && (!raw || !Array.isArray(raw.knownWorlds) || raw.knownWorlds.indexOf(curWorld) === -1)) {
+  var needsSave = Boolean(raw && raw.version !== 2) ||
+    Boolean(curWorld && (!raw || !Array.isArray(raw.knownWorlds) || raw.knownWorlds.indexOf(curWorld) === -1));
+  if (needsSave) {
     await PMD.storageSet(PMD.getStorageKey(), PMD.ledger);
   }
   PMD.isReady = true;
@@ -273,6 +318,11 @@ PMD.mutateLedger = function (mutatorFn) {
   return PMD.writeChain;
 };
 
+PMD.setupBridgeListener();
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
 PMD.makeTxId = function (world, ts, delta) {
   return world + '_' + ts + '_' + delta + '_' + Math.random().toString(36).slice(2, 7);
 };
@@ -308,12 +358,15 @@ PMD.formatSigned = function (num) {
   return r > 0 ? ('+' + absStr) : (r < 0 ? ('-' + absStr) : '0');
 };
 
+PMD.getTxActionLabel = function (tx) {
+  var cat = PMD.CATEGORY_MAP[tx.category] || PMD.CATEGORY_MAP.other;
+  return (tx.detail && String(tx.detail).trim()) ? String(tx.detail).trim() : cat.label;
+};
+
 PMD.getTodayStats = function () {
   var startToday = PMD.getStartOfDayTs();
   var txs = (PMD.ledger && PMD.ledger.transactions) ? PMD.ledger.transactions : [];
-  var income = 0;
-  var expense = 0;
-  var count = 0;
+  var income = 0, expense = 0, count = 0;
 
   for (var i = 0; i < txs.length; i++) {
     var tx = txs[i];
@@ -330,8 +383,7 @@ PMD.getTodayStats = function () {
 PMD.getPeriodBounds = function (period, dateFrom, dateTo) {
   var now = new Date();
   var todayStart = PMD.getStartOfDayTs(now);
-  var fromTs = 0;
-  var toTs = Number.MAX_SAFE_INTEGER;
+  var fromTs = 0, toTs = Number.MAX_SAFE_INTEGER;
 
   if (period === 'today') fromTs = todayStart;
   else if (period === 'yesterday') { fromTs = todayStart - 86400000; toTs = todayStart - 1; }
@@ -351,22 +403,32 @@ PMD.getPeriodBounds = function (period, dateFrom, dateTo) {
   return { fromTs: fromTs, toTs: toTs };
 };
 
+PMD.matchesWorldFilter = function (txWorld, worldFilter) {
+  if (!worldFilter || worldFilter === 'all') return true;
+  var mainW = PMD.getMainWorldCode();
+  if (worldFilter === 'main_h') return txWorld === mainW;
+  if (worldFilter === 'farms') return Boolean(txWorld && txWorld !== 'mobil' && txWorld !== mainW);
+  return txWorld === worldFilter;
+};
+
 PMD.getFilteredTransactions = function () {
   var s = PMD.uiState;
   var bounds = PMD.getPeriodBounds(s.period, s.dateFrom, s.dateTo);
   var q = (s.search || '').trim().toLowerCase();
+  var actF = (s.actionFilter || '').trim();
   var txs = (PMD.ledger && PMD.ledger.transactions) ? PMD.ledger.transactions : [];
   var out = [];
 
   for (var i = 0; i < txs.length; i++) {
     var tx = txs[i];
     if (tx.ts < bounds.fromTs || tx.ts > bounds.toTs) continue;
-    if (!s.includeExternal && tx.category === 'external' && s.category !== 'external') continue;
+    if (!s.includeExternal && tx.category === 'external' && s.category !== 'external' && s.world !== 'mobil') continue;
     if (!s.includePurchases && tx.category === 'purchase' && s.category !== 'purchase') continue;
-    if (s.world !== 'all' && tx.world !== s.world) continue;
+    if (!PMD.matchesWorldFilter(tx.world, s.world)) continue;
     if (s.category !== 'all' && tx.category !== s.category) continue;
     if (s.direction === 'in' && tx.delta <= 0) continue;
     if (s.direction === 'out' && tx.delta >= 0) continue;
+    if (actF && PMD.getTxActionLabel(tx) !== actF) continue;
     if (q) {
       var hay = ((tx.detail || '') + ' ' + (tx.note || '') + ' ' + (tx.method || '') + ' ' + (tx.world || '')).toLowerCase();
       if (hay.indexOf(q) === -1) continue;
@@ -377,38 +439,39 @@ PMD.getFilteredTransactions = function () {
 };
 
 PMD.computeSummary = function (txList) {
-  var income = 0;
-  var expense = 0;
-  var inCount = 0;
-  var outCount = 0;
-  var byCat = {};
-  var byWorld = {};
+  var income = 0, expense = 0, inCount = 0, outCount = 0;
+  var byCat = {}, byWorld = {}, byAct = {};
 
   for (var i = 0; i < txList.length; i++) {
     var tx = txList[i];
     var catId = PMD.CATEGORY_MAP[tx.category] ? tx.category : 'other';
     var wId = tx.world || 'neznámý';
+    var actLbl = PMD.getTxActionLabel(tx);
+    var actKey = catId + '||' + actLbl;
 
     if (!byCat[catId]) byCat[catId] = { id: catId, income: 0, expense: 0, net: 0, count: 0 };
     if (!byWorld[wId]) byWorld[wId] = { world: wId, income: 0, expense: 0, net: 0, count: 0 };
+    if (!byAct[actKey]) byAct[actKey] = { key: actKey, category: catId, detail: actLbl, income: 0, expense: 0, net: 0, count: 0 };
 
     if (tx.delta > 0) {
-      income += tx.delta;
-      inCount++;
+      income += tx.delta; inCount++;
       byCat[catId].income += tx.delta;
       byWorld[wId].income += tx.delta;
+      byAct[actKey].income += tx.delta;
     } else if (tx.delta < 0) {
       var abs = Math.abs(tx.delta);
-      expense += abs;
-      outCount++;
+      expense += abs; outCount++;
       byCat[catId].expense += abs;
       byWorld[wId].expense += abs;
+      byAct[actKey].expense += abs;
     }
 
     byCat[catId].net = byCat[catId].income - byCat[catId].expense;
     byCat[catId].count++;
     byWorld[wId].net = byWorld[wId].income - byWorld[wId].expense;
     byWorld[wId].count++;
+    byAct[actKey].net = byAct[actKey].income - byAct[actKey].expense;
+    byAct[actKey].count++;
   }
 
   return {
@@ -419,11 +482,10 @@ PMD.computeSummary = function (txList) {
     outCount: outCount,
     totalCount: txList.length,
     byCategory: Object.values(byCat).sort(function (a, b) { return (b.income + b.expense) - (a.income + a.expense); }),
+    byAction: Object.values(byAct).sort(function (a, b) { return (b.income + b.expense) - (a.income + a.expense); }),
     byWorld: Object.values(byWorld).sort(function (a, b) { return b.net - a.net; })
   };
 };
-
-PMD.setupBridgeListener();
 
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
@@ -799,6 +861,43 @@ PMD.injectStyles = function () {
       flex-wrap: wrap;
       gap: 6px;
     }
+
+    .pmd-action-filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(14, 165, 233, 0.22);
+      border: 1px solid #38bdf8;
+      color: #e0f2fe;
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .pmd-action-filter-x {
+      background: transparent;
+      border: none;
+      color: #bae6fd;
+      cursor: pointer;
+      font-weight: 800;
+      padding: 0 2px;
+      font-size: 12px;
+    }
+
+    .pmd-action-filter-x:hover {
+      color: #fca5a5;
+    }
+
+    .pmd-detail-link {
+      cursor: pointer;
+      border-bottom: 1px dotted rgba(148, 163, 184, 0.45);
+    }
+
+    .pmd-detail-link:hover {
+      color: #7dd3fc;
+      border-bottom-color: #7dd3fc;
+    }
   `;
 
   var styleEl = document.createElement('style');
@@ -810,42 +909,80 @@ PMD.injectStyles = function () {
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.packetQueue = [];
-PMD.batchSeenObjs = new Set();
-PMD.batchSeenSigs = new Set();
-PMD.flushTimer = null;
-PMD.stockTriggered = false;
-PMD.initialStockChecked = false;
-PMD.proxyHooked = false;
-PMD.menuHooked = false;
 PMD.activeContext = { type: null, ts: 0 };
-PMD.pendingPassive = null;
-PMD.lastCounterDay = 0;
 
-PMD.WATCHED_SERVICES = [
-  'StartupService', 'ResourceService', 'ItemStoreService', 'ItemShopService',
-  'GuildBattlegroundService', 'GuildBattlegroundBuildingService',
-  'GuildBattlegroundBattleService', 'GuildBattlegroundProvinceService',
-  'GuildExpeditionService', 'QuantumIncursionService', 'QuantumIncursionBuildingService',
-  'CityProductionService', 'CityMapService', 'HiddenRewardService', 'QuestService',
-  'CastleSystemService', 'CampaignService', 'ProvinceService',
-  'NegotiationGameService', 'ArmyUnitManagementService', 'BattlefieldService',
-  'PvpArenaService', 'TournamentService', 'ExpansionService', 'GreatBuildingsService',
-  'BlueprintService', 'AntiquesDealerService', 'FriendsTavernService',
-  'ResearchService', 'ChestService', 'PaymentService', 'PremiumService', 'BillingService'
-];
-
-PMD.NOISE_SERVICES = {
-  ResourceService: 1, TimeService: 1, TrackingService: 1,
-  LogService: 1, MetadataService: 1, NoticeIndicatorService: 1, PerformanceService: 1
+PMD.PURE_NOISE_SERVICES = {
+  ResourceService: 1, TimeService: 1, TimerService: 1, TrackingService: 1,
+  LogService: 1, MetadataService: 1, StaticDataService: 1, NoticeIndicatorService: 1,
+  PerformanceService: 1, AnnouncementsService: 1, RankingService: 1,
+  ConversationService: 1, ConversationSettingsService: 1, UnlockableFeatureService: 1,
+  EmissaryService: 1, GuildBattlegroundStateService: 1, GuildBattlegroundSignalsService: 1,
+  GuildExpeditionNotificationService: 1, FriendService: 1, LeagueService: 1,
+  ChampionshipService: 1, TradeService: 1
 };
 
-PMD.KNOWN_BUILDINGS = [
-  ['wishwell', 'Studánka přání'], ['wishingwell', 'Studánka přání'],
-  ['fountainofyouth', 'Fontána mládí'], ['crowsnest', 'Vraní hnízdo'],
-  ['seedvault', 'Semenná banka'], ['hedgemaze', 'Bludiště z živého plotu'],
-  ['hedge_maze', 'Bludiště z živého plotu'], ['bluegalaxy', 'Modrá galaxie'],
-  ['landmark3', 'Modrá galaxie'], ['himeji', 'Hrad Himedži'], ['spacecarrier', 'Vesmírný transportér']
+PMD.READONLY_METHODS = {
+  ItemStoreService: /^(getConfigs|getStore|updateUnlockConditions)$/,
+  ItemShopService: /^getShop$/,
+  ItemAuctionService: /^getAuction$/,
+  FriendsTavernService: /^(getOtherTavernStates|getOtherTavern|getConfig)$/,
+  OtherPlayerService: /^(getEventsPaginated|getNeighborList|getFriendsList|getClanMemberList|getSocialList|getAwaitingFriendRequestCount|getCityProtections|getOtherPlayerCityMapEntity|visitPlayer|newEvent)$/,
+  ClanService: /^(getOwnClanData|getTreasury|getTreasuryBag|getTreasuryLogs)$/,
+  GuildBattlegroundService: /^(getBattleground|getLeaderboard|getPlayerLeaderboard|getActions|getAction)$/,
+  GuildBattlegroundBuildingService: /^getBuildings$/,
+  GuildExpeditionService: /^(getOverview|getState|getContributionList|getSection|getUnlockCosts)$/,
+  GuildRaidsService: /^(getState|getMemberActivityOverview)$/,
+  GuildRaidsMapService: /^(getOverview|getNodeExtendedInfo|updateNodeCurrentProgress|updateState)$/,
+  ArmyUnitManagementService: /^getArmyInfo$/,
+  BattlefieldService: /^getArmyPreview$/,
+  PVPArenaService: /^(getOverview|updateOpponents)$/,
+  PvpArenaService: /^(getOverview|updateOpponents)$/,
+  GreatBuildingsService: /^(getConstruction|getConstructionRanking|getContributions|getOtherPlayerOverview)$/,
+  InventoryService: /^(getItems|getItemsByType|getItem|getItemAmount|getGreatBuildings|updateItem)$/,
+  CityMapService: /^(getCityMap|getEntities|showEntityIcons|showAppliedBonus|updateEntity|moveEntities)$/,
+  CityReconstructionService: /^getDraft$/,
+  BonusService: /^(getBonuses|getLimitedBonuses)$/,
+  BoostService: /^getAllBoosts$/,
+  AllyService: /^(getAllies|getAssignedAllies)$/,
+  HiddenRewardService: /^getOverview$/,
+  ChallengeService: /^(getActiveChallenges|getOptions|updateTaskProgress)$/,
+  CastleSystemService: /^getOverview$/,
+  CampaignService: /^getProvinceData$/,
+  OutpostService: /^getAll$/,
+  AdvancementService: /^getAll$/,
+  ResearchService: /^getProgress$/,
+  ResourceShopService: /^getContexts$/,
+  EventPassService: /^getPreview$/,
+  GrandPrizeService: /^getGrandPrizes$/,
+  ChestEventService: /^getOverview$/,
+  IdleGameService: /^getState$/,
+  PopGameService: /^getOverview$/,
+  PresentGameService: /^getOverview$/
+};
+
+PMD.DIAMOND_FARM_BUILDINGS = [
+  ['little_wishing_well', 'Malá studánka přání'],
+  ['little_fountain_of_youth', 'Malá fontána mládí'],
+  ['wishwell', 'Studánka přání'],
+  ['wishing_well', 'Studánka přání'],
+  ['wishingwell', 'Studánka přání'],
+  ['fountain_of_youth', 'Fontána mládí'],
+  ['fountainofyouth', 'Fontána mládí'],
+  ['crows_nest', 'Vraní hnízdo'],
+  ['crowsnest', 'Vraní hnízdo'],
+  ['hedgemaze', 'Bludiště z živého plotu'],
+  ['hedge_maze', 'Bludiště z živého plotu']
+];
+
+PMD.GB_DIAMOND_BUILDINGS = [
+  ['seed_vault', 'Semenná banka'],
+  ['seedvault', 'Semenná banka'],
+  ['himeji', 'Hrad Himedži'],
+  ['space_carrier', 'Vesmírný transportér'],
+  ['spacecarrier', 'Vesmírný transportér'],
+  ['flying_island', 'Létající ostrov'],
+  ['blue_galaxy', 'Modrá galaxie'],
+  ['bluegalaxy', 'Modrá galaxie']
 ];
 
 PMD.readHammerPremium = function () {
@@ -869,50 +1006,206 @@ PMD.updateContextFromBatch = function (packets) {
     var cls = packets[i].requestClass || '', mth = packets[i].requestMethod || '';
     if (cls.indexOf('GuildBattleground') === 0) PMD.setContext('cb');
     else if (cls === 'GuildExpeditionService') PMD.setContext('ge');
-    else if (cls.indexOf('Quantum') === 0) PMD.setContext('qi');
+    else if (cls.indexOf('GuildRaids') === 0 || cls.indexOf('Quantum') === 0) PMD.setContext('qi');
     else if (cls === 'CampaignService' || cls === 'ProvinceService') PMD.setContext('map');
+    else if (cls === 'OutpostService' || cls === 'AdvancementService') PMD.setContext('outpost');
+    else if (cls === 'PVPArenaService' || cls === 'PvpArenaService') PMD.setContext('pvp');
     else if (cls === 'CityProductionService' && mth === 'pickupProduction') PMD.setContext(null);
   }
 };
 
-PMD.resolveBuildingName = function (entityId, cityEntityId) {
-  var ceId = cityEntityId || '';
-  if (!ceId && entityId != null && globalThis.FH && FH.Main && FH.Main.CityMapData && FH.Main.CityMapData[entityId]) {
-    ceId = FH.Main.CityMapData[entityId].cityentity_id || '';
-  }
-  if (ceId && globalThis.FH && FH.Main && FH.Main.BuildingNamesi18n && FH.Main.BuildingNamesi18n[ceId] && FH.Main.BuildingNamesi18n[ceId].name) {
-    return String(FH.Main.BuildingNamesi18n[ceId].name);
-  }
-  if (ceId) {
-    var lower = ceId.toLowerCase();
-    for (var i = 0; i < PMD.KNOWN_BUILDINGS.length; i++) {
-      if (lower.indexOf(PMD.KNOWN_BUILDINGS[i][0]) !== -1) return PMD.KNOWN_BUILDINGS[i][1];
+PMD.getPostReqList = function (pkt) {
+  if (!pkt || !pkt.postData) return [];
+  return Array.isArray(pkt.postData) ? pkt.postData : [pkt.postData];
+};
+
+PMD.findPostRequest = function (packets, predFn) {
+  for (var i = 0; i < packets.length; i++) {
+    var reqs = PMD.getPostReqList(packets[i]);
+    for (var j = 0; j < reqs.length; j++) {
+      var r = reqs[j];
+      if (r && typeof r === 'object' && predFn(r, packets[i])) return r;
     }
+  }
+  return null;
+};
+
+PMD.isNoisePacket = function (pkt) {
+  var cls = pkt.requestClass || '', mth = pkt.requestMethod || '';
+  if (PMD.PURE_NOISE_SERVICES[cls]) return true;
+  if (cls === 'QuestService' && mth === 'getUpdates') {
+    var hasAct = PMD.findPostRequest([pkt], function (r) {
+      return r.requestClass === 'QuestService' && /^(advanceQuest|completeQuest|collectReward|finishQuestCondition)$/i.test(r.requestMethod || '');
+    });
+    return !hasAct;
+  }
+  var rx = PMD.READONLY_METHODS[cls];
+  return Boolean(rx && rx.test(mth));
+};
+
+PMD.resolveCityEntityId = function (entityId, cityEntityId) {
+  if (cityEntityId) return String(cityEntityId);
+  if (entityId != null && globalThis.FH && FH.Main && FH.Main.CityMapData && FH.Main.CityMapData[entityId]) {
+    return String(FH.Main.CityMapData[entityId].cityentity_id || '');
   }
   return '';
 };
 
-PMD.describeCityPickup = function (pkt, delta) {
-  var mth = pkt.requestMethod || '';
-  if (mth === 'pickupAll' || (delta === -5 && mth.toLowerCase().indexOf('pickup') !== -1)) {
-    return delta === -5 ? 'Hromadný sběr města (5 dia)' : 'Hromadný sběr města (čistý zisk po odečtení 5 dia)';
-  }
-  if (delta < 0) return 'Okamžité dokončení výroby ve městě';
-  var rd = pkt.responseData || {};
-  var entities = Array.isArray(rd.updatedEntities) ? rd.updatedEntities : (Array.isArray(rd.cityEntities) ? rd.cityEntities : []);
-  var names = [];
-  for (var i = 0; i < entities.length; i++) {
-    var ent = entities[i];
-    var bName = (ent && typeof ent === 'object') ? PMD.resolveBuildingName(ent.id, ent.cityentity_id) : '';
-    if (bName && names.indexOf(bName) === -1) names.push(bName);
-  }
-  if (names.length === 0 && Array.isArray(pkt.postData) && Array.isArray(pkt.postData[0])) {
-    for (var j = 0; j < pkt.postData[0].length && j < 5; j++) {
-      var pName = PMD.resolveBuildingName(pkt.postData[0][j], null);
-      if (pName && names.indexOf(pName) === -1) names.push(pName);
+PMD.resolveBuildingInfo = function (entityId, cityEntityId) {
+  var ceId = PMD.resolveCityEntityId(entityId, cityEntityId);
+  var lower = ceId.toLowerCase();
+  var i, name = '';
+
+  if (ceId && globalThis.FH && FH.Main) {
+    if (FH.Main.CityEntities && FH.Main.CityEntities[ceId] && FH.Main.CityEntities[ceId].name) {
+      name = String(FH.Main.CityEntities[ceId].name);
+    } else if (FH.Main.BuildingNamesi18n && FH.Main.BuildingNamesi18n[ceId] && FH.Main.BuildingNamesi18n[ceId].name) {
+      name = String(FH.Main.BuildingNamesi18n[ceId].name);
     }
   }
-  return (names.length >= 1 && names.length <= 3) ? ('Sběr produkce: ' + names.join(', ')) : 'Sběr produkce ve městě';
+  for (i = 0; i < PMD.DIAMOND_FARM_BUILDINGS.length; i++) {
+    if (lower.indexOf(PMD.DIAMOND_FARM_BUILDINGS[i][0]) !== -1) {
+      return { name: name || PMD.DIAMOND_FARM_BUILDINGS[i][1], isDiamondFarm: true, isGb: false };
+    }
+  }
+  for (i = 0; i < PMD.GB_DIAMOND_BUILDINGS.length; i++) {
+    if (lower.indexOf(PMD.GB_DIAMOND_BUILDINGS[i][0]) !== -1) {
+      return { name: name || PMD.GB_DIAMOND_BUILDINGS[i][1], isDiamondFarm: false, isGb: true };
+    }
+  }
+  return { name: name, isDiamondFarm: false, isGb: false };
+};
+
+PMD.describeCityPickup = function (pkt, delta) {
+  var mth = pkt.requestMethod || '';
+  var isPickupAll = mth === 'pickupAll' || Boolean(PMD.findPostRequest([pkt], function (r) { return r.requestMethod === 'pickupAll'; }));
+  if (isPickupAll || (delta === -5 && mth.toLowerCase().indexOf('pickup') !== -1)) {
+    return {
+      category: 'city',
+      detail: delta === -5 ? 'Hromadný sběr města (5 dia)' : 'Hromadný sběr města (čistý zisk po -5 dia)'
+    };
+  }
+  if (delta < 0) return { category: 'city', detail: 'Okamžité dokončení výroby ve městě' };
+
+  var rd = pkt.responseData || {};
+  var entities = Array.isArray(rd.updatedEntities) ? rd.updatedEntities : (Array.isArray(rd.cityEntities) ? rd.cityEntities : []);
+  var farmNames = [], gbNames = [], allNames = [];
+  var addInfo = function (info) {
+    if (!info || !info.name) return;
+    if (info.isDiamondFarm && farmNames.indexOf(info.name) === -1) farmNames.push(info.name);
+    if (info.isGb && gbNames.indexOf(info.name) === -1) gbNames.push(info.name);
+    if (allNames.indexOf(info.name) === -1) allNames.push(info.name);
+  };
+
+  for (var i = 0; i < entities.length; i++) {
+    var ent = entities[i];
+    if (ent && typeof ent === 'object') addInfo(PMD.resolveBuildingInfo(ent.id, ent.cityentity_id));
+  }
+
+  var reqs = PMD.getPostReqList(pkt);
+  for (var rIdx = 0; rIdx < reqs.length; rIdx++) {
+    var req = reqs[rIdx];
+    var rawIds = (req && Array.isArray(req.requestData))
+      ? (Array.isArray(req.requestData[0]) ? req.requestData[0] : req.requestData)
+      : (Array.isArray(req) ? req : []);
+    for (var j = 0; j < rawIds.length && j < 15; j++) {
+      if (typeof rawIds[j] === 'number' || typeof rawIds[j] === 'string') addInfo(PMD.resolveBuildingInfo(rawIds[j], null));
+    }
+  }
+
+  if (farmNames.length >= 1) return { category: 'city', detail: 'Sběr produkce: ' + farmNames.slice(0, 2).join(', ') };
+  if (gbNames.length === 1 && allNames.length === 1) return { category: 'gb', detail: 'VB: ' + gbNames[0] };
+  if (allNames.length >= 1 && allNames.length <= 2) return { category: 'city', detail: 'Sběr produkce: ' + allNames.join(', ') };
+  return { category: 'city', detail: 'Sběr produkce ve městě' };
+};
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.describeQuestAction = function (packets, delta) {
+  if (delta < 0) return { category: 'quest', detail: 'Úkol: Zaplacení / dokončení podmínky za dia' };
+  var advReq = PMD.findPostRequest(packets, function (r) {
+    return r.requestClass === 'QuestService' && /^(advanceQuest|completeQuest|collectReward)$/i.test(r.requestMethod || '');
+  });
+  var qId = (advReq && Array.isArray(advReq.requestData)) ? advReq.requestData[0] : null;
+  var quests = (globalThis.FH && FH.Main && Array.isArray(FH.Main.Quests)) ? FH.Main.Quests : [];
+  if (qId !== null && qId !== undefined) {
+    var found = quests.find(function (q) { return q && q.id === qId; });
+    if (found) {
+      var giverId = (found.questGiver && found.questGiver.id) ? String(found.questGiver.id).toLowerCase() : '';
+      var qTitle = found.title ? String(found.title).trim() : '';
+      if (giverId.indexOf('rival') !== -1) {
+        return { category: 'quest', detail: qTitle ? ('Výzva Rivala: ' + qTitle) : 'Výzva Rivala: Odměna za úkol' };
+      }
+      if (qTitle) return { category: 'quest', detail: 'Úkol: ' + qTitle };
+    }
+  }
+  for (var i = 0; i < quests.length; i++) {
+    var q = quests[i];
+    if (q && q.state === 'collectReward' && q.questGiver && String(q.questGiver.id || '').toLowerCase().indexOf('rival') !== -1) {
+      return { category: 'quest', detail: 'Výzva Rivala: Odměna za úkol' };
+    }
+  }
+  return { category: 'quest', detail: 'Odměna za splnění úkolu' };
+};
+
+PMD.classifyRewardPacket = function (rewPkt, allPackets, meaningful, delta) {
+  if (!rewPkt || delta <= 0) return null;
+  var mth = rewPkt.requestMethod || '', rd = rewPkt.responseData;
+  var src = '', tag = 'RewardService.' + mth;
+
+  if (mth === 'collectReward' && Array.isArray(rd) && typeof rd[1] === 'string') {
+    src = rd[1];
+  } else if (mth === 'collectRewardSet' && rd && typeof rd === 'object' && typeof rd.context === 'string') {
+    src = rd.context;
+  }
+  if (!src) return null;
+  var sLow = src.toLowerCase();
+
+  if (sLow === 'spoils_of_war') return { isPassive: false, category: 'gb', detail: 'VB: Hrad Himedži (válečná kořist)', method: tag };
+  if (sLow === 'diplomatic_gifts') return { isPassive: false, category: 'gb', detail: 'VB: Vesmírný transportér (diplomatické dary)', method: tag };
+  if (sLow === 'shards' || (sLow === 'hidden_reward' && globalThis.FH && FH.ActiveMap === 'cultural_outpost')) {
+    return { isPassive: false, category: 'gb', detail: 'VB: Létající ostrov (tajemný střep)', method: tag };
+  }
+  if (sLow === 'autoaid' || sLow === 'auto_aid') {
+    return { isPassive: false, category: 'gb', detail: 'VB: Semenná banka (pomoc hráčům)', method: tag };
+  }
+  if (sLow.indexOf('battleground') !== -1) {
+    var hasNeg = meaningful.some(function (x) { return x.requestClass === 'NegotiationGameService'; });
+    return { isPassive: false, category: 'cb', detail: hasNeg ? 'CB: Odměna za vyjednávání' : 'CB: Odměna za boj', method: tag };
+  }
+  if (sLow.indexOf('guildexpedition') !== -1 || sLow.indexOf('guild_expedition') !== -1) {
+    var hasRelic = meaningful.some(function (x) { return x.requestClass === 'HiddenRewardService'; });
+    return { isPassive: false, category: 'ge', detail: hasRelic ? 'Expedice: Relikvie (Chrám relikvií)' : 'Expedice: Odměna ze střetu / truhly', method: tag };
+  }
+  if (sLow.indexOf('guild_raids') !== -1) {
+    return { isPassive: false, category: 'qi', detail: sLow !== 'guild_raids' ? 'QI: Kvantová propustka (QI Pass)' : 'QI: Odměna z Kvantových invazí', method: tag };
+  }
+  if (sLow === 'event_pass') {
+    var isQiPass = Boolean(PMD.findPostRequest(allPackets, function (r) {
+      return JSON.stringify(r.requestData || '').indexOf('guild_raids') !== -1;
+    }));
+    if (isQiPass) return { isPassive: false, category: 'qi', detail: 'QI: Kvantová propustka (QI Pass)', method: tag };
+    return { isPassive: false, category: 'event', detail: 'Herní událost: Odměna z Event Passu', method: tag };
+  }
+  if (sLow.indexOf('pvp_arena') !== -1) return { isPassive: false, category: 'combat', detail: 'PvP Aréna: Odměna', method: tag };
+  if (sLow === 'hidden_reward' || sLow === 'living_city') return { isPassive: false, category: 'incident', detail: 'Příhoda v okolí města', method: tag };
+  if (sLow.indexOf('challenge') !== -1) return { isPassive: false, category: 'quest', detail: 'Denní výzva: Odměna', method: tag };
+  if (sLow.indexOf('event') !== -1) return { isPassive: false, category: 'event', detail: 'Herní událost (Event): Odměna', method: tag };
+
+  if (sLow === 'default') {
+    if (PMD.findPostRequest(allPackets, function (r) { return r.requestMethod === 'useItem'; })) {
+      return { isPassive: false, category: 'city', detail: 'Inventář: Otevření truhly / balíčku', method: 'InventoryService.useItem' };
+    }
+    if (PMD.findPostRequest(allPackets, function (r) { return r.requestClass === 'QuestService' || r.requestMethod === 'advanceQuest'; })) {
+      var qInfo = PMD.describeQuestAction(allPackets, delta);
+      return { isPassive: false, category: qInfo.category, detail: qInfo.detail, method: 'QuestService.advanceQuest' };
+    }
+    if (meaningful.length === 1) {
+      return { isPassive: false, category: 'event', detail: 'Ligová / sezónní odměna', method: tag };
+    }
+  }
+  return null;
 };
 
 PMD.getShopMetaMap = function () {
@@ -932,18 +1225,27 @@ PMD.classifyItemStore = function (pkt, delta) {
   var shopId = rd.id || fallbackId || '';
   var meta = PMD.getShopMetaMap()[shopId] || null;
   var shopName = (meta && meta.name) ? String(meta.name) : '';
-  var slot = rd.slot || {}, rewardName = (slot.reward && slot.reward.name) ? String(slot.reward.name) : '';
+  var slot = rd.slot || {};
+  var rewardName = (slot.reward && slot.reward.name) ? String(slot.reward.name) : '';
+  if (!rewardName && slot.slotId && typeof shopAssist !== 'undefined' && shopAssist && Array.isArray(shopAssist.slots)) {
+    var prevSlot = shopAssist.slots.find(function (s) { return s && s.slotId === slot.slotId; });
+    if (prevSlot && prevSlot.reward && prevSlot.reward.name) rewardName = String(prevSlot.reward.name);
+  }
+  var buyReq = PMD.findPostRequest([pkt], function (r) { return r.requestMethod === 'purchaseSlot'; });
+  var buyQty = (buyReq && Array.isArray(buyReq.requestData) && Number(buyReq.requestData[2]) > 1) ? Math.round(Number(buyReq.requestData[2])) : 1;
+  var itemLabel = rewardName ? (buyQty > 1 ? (buyQty + '× ' + rewardName) : rewardName) : '';
+
   var costKeys = (slot.baseCost && slot.baseCost.resources) ? Object.keys(slot.baseCost.resources).join(' ') : '';
   var metaKeys = (meta && Array.isArray(meta.resources)) ? meta.resources.join(' ') : '';
   var hay = (shopId + ' ' + shopName + ' ' + costKeys + ' ' + metaKeys).toLowerCase();
   var cat = 'shop', fallbackShop = 'Herní obchod';
   if (/battleground|gbg|bitv|bitev/.test(hay)) { cat = 'cb'; fallbackShop = 'CB Obchod'; }
   else if (/expedition|gex|expedic/.test(hay)) { cat = 'ge'; fallbackShop = 'Obchod expedice'; }
-  else if (/quantum|incursion|kvantov/.test(hay)) { cat = 'qi'; fallbackShop = 'Obchod QI'; }
+  else if (/quantum|incursion|guild_raids|kvantov/.test(hay)) { cat = 'qi'; fallbackShop = 'Obchod QI'; }
   else if (/event|událost/.test(hay)) { cat = 'event'; fallbackShop = 'Obchod události'; }
   var desc = mth === 'refreshStore'
     ? 'Obnovení nabídky obchodu'
-    : (rewardName ? ((delta > 0 ? 'Nákup: ' : 'Výdej: ') + rewardName) : (delta > 0 ? 'Zisk diamantů v obchodě' : 'Útrata v obchodě'));
+    : (itemLabel ? ((delta > 0 ? 'Nákup: ' : 'Výdej: ') + itemLabel) : (delta > 0 ? 'Zisk diamantů v obchodě' : 'Útrata v obchodě'));
   return { isPassive: false, category: cat, detail: (shopName || fallbackShop) + ' — ' + desc, method: 'ItemStoreService.' + mth };
 };
 
@@ -953,9 +1255,15 @@ PMD.extractPremiumBalance = function (packets) {
     var p = packets[i], rd = (p && p.responseData && typeof p.responseData === 'object') ? p.responseData : null;
     if (!rd) continue;
     if (p.requestClass === 'ResourceService') {
-      var res = (rd.resources && typeof rd.resources === 'object') ? rd.resources : rd;
+      if (rd.type && rd.type.value && rd.type.value !== 'PlayerMain') continue;
+      var res = (rd.resources && rd.resources.resources && typeof rd.resources.resources === 'object')
+        ? rd.resources.resources
+        : ((rd.resources && typeof rd.resources === 'object') ? rd.resources : rd);
       if (typeof res.premium === 'number' && isFinite(res.premium)) found = Math.round(res.premium);
-      else if (p.requestMethod === 'getPlayerResources' || (typeof res.money === 'number' && typeof res.supplies === 'number')) found = 0;
+      else if ((p.requestMethod === 'getPlayerResources' || p.requestMethod === 'getPlayerResourceBag') &&
+               typeof res.money === 'number' && typeof res.supplies === 'number') {
+        found = 0;
+      }
     } else if (p.requestClass === 'StartupService' && found === null && rd.resources && typeof rd.resources === 'object') {
       var sRes = (rd.resources.resources && typeof rd.resources.resources === 'object') ? rd.resources.resources : rd.resources;
       if (typeof sRes.premium === 'number' && isFinite(sRes.premium)) found = Math.round(sRes.premium);
@@ -970,13 +1278,8 @@ PMD.classifyBatch = function (packets, delta) {
   for (var i = 0; i < packets.length; i++) {
     var p = packets[i];
     if (!p || !p.requestClass) continue;
-    var cls = p.requestClass, mth = p.requestMethod || '';
-    if (cls === 'StartupService') { hasStartup = true; continue; }
-    if (PMD.NOISE_SERVICES[cls]) continue;
-    if (cls === 'ItemStoreService' && /^(getConfigs|getStore|updateUnlockConditions)$/.test(mth)) continue;
-    if (cls === 'ConversationService' && /^(getOverview|getTeasers)$/.test(mth)) continue;
-    if (cls === 'FriendsTavernService' && /^(getOtherTavernStates|getConfig)$/.test(mth)) continue;
-    if (cls === 'OtherPlayerService' && mth === 'getEventsPaginated') continue;
+    if (p.requestClass === 'StartupService') { hasStartup = true; continue; }
+    if (PMD.isNoisePacket(p)) continue;
     meaningful.push(p);
   }
   if (meaningful.length === 0) {
@@ -989,48 +1292,113 @@ PMD.classifyBatch = function (packets, delta) {
   var hasClass = function (pref) { return meaningful.find(function (x) { return x.requestClass.indexOf(pref) === 0; }) || null; };
   var exactClass = function (name) { return meaningful.find(function (x) { return x.requestClass === name; }) || null; };
   var tag = function (pkt) { return pkt.requestClass + '.' + (pkt.requestMethod || ''); };
+
   var payPkt = meaningful.find(function (x) { return /payment|billing|checkout|cashshop|packageshop/i.test(x.requestClass) || (x.requestClass.indexOf('Premium') !== -1 && delta > 0); });
   if (payPkt) return { isPassive: false, category: 'purchase', detail: 'Nákup diamantů za peníze', method: tag(payPkt) };
+
   var storePkt = exactClass('ItemStoreService');
   if (storePkt) return PMD.classifyItemStore(storePkt, delta);
+
+  var rewPkt = exactClass('RewardService');
+  if (rewPkt) {
+    var rewRes = PMD.classifyRewardPacket(rewPkt, packets, meaningful, delta);
+    if (rewRes) return rewRes;
+  }
+
   var cbPkt = hasClass('GuildBattleground');
   if (cbPkt) {
     var cbMth = (cbPkt.requestMethod || '').toLowerCase();
     if (delta > 0) return { isPassive: false, category: 'cb', detail: exactClass('NegotiationGameService') ? 'CB: Odměna za vyjednávání' : 'CB: Odměna za boj', method: tag(cbPkt) };
-    var isBuild = /build|finish/.test(cbMth) || cbPkt.requestClass.indexOf('Building') !== -1;
+    var isBuild = /build|finish|place/.test(cbMth) || cbPkt.requestClass.indexOf('Building') !== -1;
     return { isPassive: false, category: 'cb', detail: isBuild ? 'CB: Okamžité dokončení budovy v provincii' : 'CB: Výdej v Cechovních bitvách', method: tag(cbPkt) };
   }
-  var qiPkt = hasClass('Quantum');
-  if (qiPkt) return { isPassive: false, category: 'qi', detail: delta > 0 ? 'QI: Odměna z Kvantových invazí' : 'QI: Nákup v Kvantových invazích', method: tag(qiPkt) };
+
+  var qiPkt = hasClass('GuildRaids') || hasClass('Quantum');
+  if (qiPkt) return { isPassive: false, category: 'qi', detail: delta > 0 ? 'QI: Odměna z Kvantových invazí' : 'QI: Nákup / akce v Kvantových invazích', method: tag(qiPkt) };
+
   var gePkt = exactClass('GuildExpeditionService');
   if (gePkt) return { isPassive: false, category: 'ge', detail: delta > 0 ? 'Expedice: Odměna ze střetu / truhly' : 'Expedice: Výdej v Cechovní expedici', method: tag(gePkt) };
+
   var cityPkt = exactClass('CityProductionService');
-  if (cityPkt) return { isPassive: false, category: 'city', detail: PMD.describeCityPickup(cityPkt, delta), method: tag(cityPkt) };
+  if (cityPkt) {
+    var cInfo = PMD.describeCityPickup(cityPkt, delta);
+    return { isPassive: false, category: cInfo.category, detail: cInfo.detail, method: tag(cityPkt) };
+  }
+
+  var aidPkt = exactClass('AutoAidService');
+  if (aidPkt && delta > 0) return { isPassive: false, category: 'gb', detail: 'VB: Semenná banka (pomoc hráčům)', method: tag(aidPkt) };
+
   var incPkt = exactClass('HiddenRewardService');
-  if (incPkt) return { isPassive: false, category: 'incident', detail: 'Příhoda v okolí města', method: tag(incPkt) };
+  if (incPkt) {
+    var onOutpost = Boolean(globalThis.FH && FH.ActiveMap === 'cultural_outpost');
+    return onOutpost
+      ? { isPassive: false, category: 'gb', detail: 'VB: Létající ostrov (tajemný střep)', method: tag(incPkt) }
+      : { isPassive: false, category: 'incident', detail: 'Příhoda v okolí města', method: tag(incPkt) };
+  }
+
+  var challPkt = exactClass('ChallengeService');
+  if (challPkt) return { isPassive: false, category: 'quest', detail: delta > 0 ? 'Denní výzva: Odměna' : 'Denní výzva: Výdej', method: tag(challPkt) };
+
   var questPkt = exactClass('QuestService');
-  if (questPkt) return { isPassive: false, category: 'quest', detail: delta > 0 ? 'Odměna za splnění úkolu' : 'Dokončení podmínky úkolu', method: tag(questPkt) };
+  if (questPkt) {
+    var qDesc = PMD.describeQuestAction(packets, delta);
+    return { isPassive: false, category: qDesc.category, detail: qDesc.detail, method: tag(questPkt) };
+  }
+
+  var outPkt = exactClass('OutpostService') || exactClass('AdvancementService');
+  if (outPkt) {
+    return delta > 0
+      ? { isPassive: false, category: 'gb', detail: 'VB: Létající ostrov / Kulturní osada', method: tag(outPkt) }
+      : { isPassive: false, category: 'castle_map', detail: 'Kulturní osada: Odemčení / dokončení za dia', method: tag(outPkt) };
+  }
+
   var castlePkt = exactClass('CastleSystemService') || exactClass('CampaignService') || exactClass('ProvinceService');
   if (castlePkt) {
-    var cDesc = castlePkt.requestClass === 'CastleSystemService' ? 'Hradní systém' : (delta > 0 ? 'Mapa území: Odměna za sektor / provincii' : 'Mapa území: Průzkum / vyjednávání');
+    var cmth = (castlePkt.requestMethod || '').toLowerCase();
+    var cDesc = castlePkt.requestClass === 'CastleSystemService'
+      ? 'Hradní systém'
+      : (delta > 0 ? 'Mapa území: Odměna za sektor / provincii' : (cmth.indexOf('scout') !== -1 ? 'Mapa území: Okamžitý průzkum (50 dia)' : 'Mapa území: Koupě sektoru / vyjednávání'));
     return { isPassive: false, category: 'castle_map', detail: cDesc, method: tag(castlePkt) };
   }
-  var evPkt = meaningful.find(function (x) { return /Event|Minigame|BoardGame/.test(x.requestClass) || x.requestClass === 'ChestService'; });
+
+  var evPkt = meaningful.find(function (x) {
+    return /Event|Minigame|BoardGame|PopGame|PresentGame|MergerGame|CardGame|IdleGame|WorldChallenge|GrandPrize|TimedSpecialReward/i.test(x.requestClass) || x.requestClass === 'ChestService';
+  });
   if (evPkt) return { isPassive: false, category: 'event', detail: delta > 0 ? 'Herní událost (Event): Zisk diamantů' : 'Herní událost (Event): Nákup v eventu', method: tag(evPkt) };
+
+  var resShopPkt = exactClass('ResourceShopService');
+  if (resShopPkt) {
+    var rCtx = PMD.getRecentContext();
+    var rMap = { cb: ['cb', 'CB: Dokoupení chybějících surovin'], ge: ['ge', 'Expedice: Dokoupení pokusů / surovin'], qi: ['qi', 'QI: Dokoupení akčních bodů / zdrojů'], pvp: ['combat', 'PvP Aréna: Dokoupení pokusů'], outpost: ['castle_map', 'Kulturní osada: Dokoupení surovin'] };
+    if (rCtx && rMap[rCtx]) return { isPassive: false, category: rMap[rCtx][0], detail: rMap[rCtx][1], method: tag(resShopPkt) };
+    return { isPassive: false, category: 'shop', detail: 'Dokoupení chybějících surovin / pokusů', method: tag(resShopPkt) };
+  }
+
   var negPkt = exactClass('NegotiationGameService'), healPkt = exactClass('ArmyUnitManagementService');
-  var battlePkt = exactClass('BattlefieldService') || exactClass('PvpArenaService') || exactClass('TournamentService');
+  var pvpPkt = exactClass('PVPArenaService') || exactClass('PvpArenaService');
+  var battlePkt = exactClass('BattlefieldService') || pvpPkt || exactClass('TournamentService');
   if (negPkt || healPkt || battlePkt) {
-    var ctx = PMD.getRecentContext(), actPkt = negPkt || healPkt || battlePkt;
-    var baseLbl = negPkt ? (delta < 0 ? 'Dokoupení tahu ve vyjednávání' : 'Odměna za vyjednávání') : (healPkt ? 'Léčení / oživení jednotek' : (delta > 0 ? 'Odměna z boje / PvP' : 'Výdej v boji / PvP'));
+    var ctx = pvpPkt ? 'pvp' : PMD.getRecentContext(), actPkt = negPkt || healPkt || battlePkt;
+    if (ctx === 'pvp') {
+      var pvpLbl = healPkt ? 'PvP Aréna: Léčení / oživení jednotek' : (delta > 0 ? 'PvP Aréna: Odměna' : 'PvP Aréna: Výdej v boji');
+      return { isPassive: false, category: 'combat', detail: pvpLbl, method: tag(actPkt) };
+    }
+    var baseLbl = negPkt ? (delta < 0 ? 'Dokoupení tahu ve vyjednávání' : 'Odměna za vyjednávání') : (healPkt ? 'Léčení / oživení jednotek' : (delta > 0 ? 'Odměna z boje' : 'Výdej v boji'));
     var ctxMap = { cb: ['cb', 'CB: '], ge: ['ge', 'Expedice: '], qi: ['qi', 'QI: '], map: ['castle_map', 'Mapa území: '] };
     if (ctx && ctxMap[ctx]) return { isPassive: false, category: ctxMap[ctx][0], detail: ctxMap[ctx][1] + baseLbl, method: tag(actPkt) };
     return { isPassive: false, category: 'combat', detail: baseLbl, method: tag(actPkt) };
   }
+
+  var invPkt = exactClass('InventoryService');
+  if (invPkt) return { isPassive: false, category: 'city', detail: 'Inventář: Otevření truhly / použití předmětu', method: tag(invPkt) };
+
   var shopMap = {
     ExpansionService: 'Zakoupení rozšíření města', GreatBuildingsService: 'Velkolepá budova (plánek / stavba)',
     BlueprintService: 'Dokoupení plánku Velkolepé budovy', AntiquesDealerService: 'Starožitník',
-    FriendsTavernService: 'Krčma přátel (bonus / vylepšení)', ResearchService: 'Výzkum technologií',
-    CityMapService: 'Stavba / rozšíření ve městě', ItemShopService: 'Herní obchod'
+    ItemAuctionService: 'Starožitník (aukce)', FriendsTavernService: 'Krčma přátel (bonus / vylepšení)',
+    ResearchService: 'Výzkum technologií', CityMapService: 'Stavba / rozšíření ve městě',
+    CityReconstructionService: 'Přestavba města', BoostService: 'Nákup / aktivace bonusu',
+    ItemShopService: 'Herní obchod'
   };
   for (var sKey in shopMap) {
     if (Object.prototype.hasOwnProperty.call(shopMap, sKey) && exactClass(sKey)) {
@@ -1040,6 +1408,20 @@ PMD.classifyBatch = function (packets, delta) {
   var mTag = tag(meaningful[0]);
   return { isPassive: false, category: 'other', detail: (delta > 0 ? 'Příjem: ' : 'Výdej: ') + mTag, method: mTag };
 };
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.packetQueue = [];
+PMD.batchSeenObjs = new Set();
+PMD.batchSeenSigs = new Set();
+PMD.flushTimer = null;
+PMD.stockTriggered = false;
+PMD.initialStockChecked = false;
+PMD.proxyHooked = false;
+PMD.menuHooked = false;
+PMD.pendingPassive = null;
+PMD.lastCounterDay = 0;
 
 PMD.isDuplicateExternal = function (fresh, delta, newBalance, ts) {
   var top = fresh.transactions && fresh.transactions[0];
@@ -1173,16 +1555,13 @@ PMD.installProxyHook = function () {
   if (!globalThis.FH || !FH.proxy || typeof FH.proxy.addHandler !== 'function') return false;
   var onHttp = function (data, postData) { PMD.enqueuePacket(data, postData); };
   var onWs = function (wsData) { PMD.enqueuePacket(wsData, null); };
-  if (typeof FH.proxy.addRawHandler === 'function') FH.proxy.addRawHandler(onHttp);
-  if (typeof FH.proxy.addRawWsHandler === 'function') FH.proxy.addRawWsHandler(onWs);
-  for (var i = 0; i < PMD.WATCHED_SERVICES.length; i++) FH.proxy.addHandler(PMD.WATCHED_SERVICES[i], 'all', onHttp);
+
+  FH.proxy.addHandler('all', 'all', onHttp);
   if (typeof FH.proxy.addWsHandler === 'function') {
-    var wsList = ['ResourceService', 'ItemStoreService', 'GuildBattlegroundService', 'PaymentService', 'PremiumService'];
-    for (var w = 0; w < wsList.length; w++) {
-      if (FH.proxy.addWsHandler.length >= 3) FH.proxy.addWsHandler(wsList[w], 'all', onWs);
-      else FH.proxy.addWsHandler(wsList[w], onWs);
-    }
+    if (FH.proxy.addWsHandler.length >= 3) FH.proxy.addWsHandler('all', 'all', onWs);
+    else FH.proxy.addWsHandler('all', onWs);
   }
+  if (typeof FH.proxy.addRawWsHandler === 'function') FH.proxy.addRawWsHandler(onWs);
   if (typeof FH.proxy.addCustomHandler === 'function') {
     FH.proxy.addCustomHandler('ResourcesUpdated', function () { PMD.stockTriggered = true; PMD.scheduleFlush(); });
   }
@@ -1282,6 +1661,165 @@ PMD.escHtml = function (val) {
     .replace(/'/g, '&#39;');
 };
 
+PMD.buildHistoryTableHtml = function (list) {
+  if (list.length === 0) {
+    return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">Žádné diamantové pohyby pro zvolený filtr. Jakmile ve hře získáš nebo utratíš diamanty, záznam se sem okamžitě připíše.</div>';
+  }
+  var max = Math.min(list.length, PMD.rowLimit), rows = [];
+  for (var i = 0; i < max; i++) {
+    var tx = list[i], cat = PMD.CATEGORY_MAP[tx.category] || PMD.CATEGORY_MAP.other;
+    var dCls = tx.delta > 0 ? 'pmd-pos' : 'pmd-neg';
+    var actLbl = PMD.getTxActionLabel(tx);
+    var noteHtml = tx.note ? (' <span style="color:#fde047;">[' + PMD.escHtml(tx.note) + ']</span>') : '';
+    var methodTip = 'Kliknutím vyfiltruješ jen tuto akci' + (tx.method ? (' • Služba FoE: ' + tx.method) : '');
+    var catCell = '';
+    if (PMD.editingCatTxId === tx.id) {
+      var opts = PMD.CATEGORIES.map(function (c) {
+        return '<option value="' + c.id + '"' + (c.id === tx.category ? ' selected' : '') + '>' + PMD.escHtml(c.short) + '</option>';
+      }).join('');
+      catCell = '<select class="pmd-select pmd-inline-cat" style="padding:1px 4px;font-size:11px;">' + opts + '</select>';
+    } else {
+      catCell = '<span class="pmd-cat-badge pmd-change-cat" style="cursor:pointer;" title="Kliknutím změníš kategorii (např. na Nákup za peníze)"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span>' + PMD.escHtml(cat.short) + '</span>';
+    }
+    rows.push(
+      '<tr data-txid="' + PMD.escHtml(tx.id) + '">' +
+      '<td style="white-space:nowrap;color:#cbd5e1;">' + PMD.formatDateTime(tx.ts) + '</td>' +
+      '<td><span class="pmd-world-badge pmd-jump-world" data-world="' + PMD.escHtml(tx.world || '') + '" style="cursor:pointer;" title="Kliknutím vyfiltruješ tento svět">' + PMD.escHtml(tx.world || '—') + '</span></td>' +
+      '<td>' + catCell + '</td>' +
+      '<td><span class="pmd-detail-link pmd-jump-action" data-action="' + PMD.escHtml(actLbl) + '" title="' + PMD.escHtml(methodTip) + '">' + PMD.escHtml(actLbl) + '</span>' + noteHtml + '</td>' +
+      '<td class="pmd-num ' + dCls + '" style="font-weight:700;">' + PMD.formatSigned(tx.delta) + '</td>' +
+      '<td class="pmd-num pmd-muted">' + (tx.balanceAfter !== null ? PMD.formatNum(tx.balanceAfter) : '—') + '</td>' +
+      '<td style="white-space:nowrap;text-align:right;">' +
+        '<button type="button" class="pmd-icon-btn pmd-edit-note" title="Upravit poznámku">✏️</button>' +
+        '<button type="button" class="pmd-icon-btn pmd-del-tx" title="Smazat záznam">🗑️</button>' +
+      '</td></tr>'
+    );
+  }
+  var moreBtn = list.length > max
+    ? '<div style="padding:8px;text-align:center;"><button type="button" class="pmd-pill" id="pmd-load-more">Zobrazit další (' + (list.length - max) + ' zbývá)</button></div>'
+    : '';
+  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Datum a čas</th><th>Svět</th><th>Kategorie</th><th>Detail akce</th><th class="pmd-num">Změna</th><th class="pmd-num">Zůstatek</th><th></th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + moreBtn + '</div>';
+};
+
+PMD.buildActionsTableHtml = function (summary) {
+  var list = summary.byAction || [];
+  if (list.length === 0) return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">V tomto období zatím nejsou žádná data podle akcí.</div>';
+  var maxVolume = 1;
+  for (var i = 0; i < list.length; i++) {
+    var vol = list[i].income + list[i].expense;
+    if (vol > maxVolume) maxVolume = vol;
+  }
+  var rows = list.map(function (item) {
+    var cat = PMD.CATEGORY_MAP[item.category] || PMD.CATEGORY_MAP.other;
+    var pct = Math.max(4, Math.round(((item.income + item.expense) / maxVolume) * 100));
+    var nCls = item.net > 0 ? 'pmd-pos' : (item.net < 0 ? 'pmd-neg' : '');
+    return '<tr class="pmd-jump-action" data-action="' + PMD.escHtml(item.detail) + '" data-cat="' + PMD.escHtml(item.category) + '" style="cursor:pointer;" title="Kliknutím vyfiltruješ v Historii pouze tuto konkrétní akci">' +
+      '<td><span class="pmd-cat-badge"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span>' + PMD.escHtml(cat.short) + '</span></td>' +
+      '<td><b>' + PMD.escHtml(item.detail) + '</b></td>' +
+      '<td><span class="pmd-bar-track"><span class="pmd-bar-fill" style="width:' + pct + '%;background:' + cat.color + ';"></span></span></td>' +
+      '<td class="pmd-num">' + item.count + '×</td>' +
+      '<td class="pmd-num pmd-pos">+' + PMD.formatNum(item.income) + '</td>' +
+      '<td class="pmd-num pmd-neg">-' + PMD.formatNum(item.expense) + '</td>' +
+      '<td class="pmd-num ' + nCls + '" style="font-weight:700;">' + PMD.formatSigned(item.net) + '</td></tr>';
+  });
+  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Kategorie</th><th>Konkrétní akce / zdroj</th><th>Objem</th><th class="pmd-num">Počet</th><th class="pmd-num">Příjem</th><th class="pmd-num">Výdej</th><th class="pmd-num">Čistá bilance</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+};
+
+PMD.buildCategoriesTableHtml = function (summary) {
+  var list = summary.byCategory;
+  if (list.length === 0) return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">V tomto období zatím nejsou žádná data.</div>';
+  var maxVolume = 1;
+  for (var i = 0; i < list.length; i++) {
+    var vol = list[i].income + list[i].expense;
+    if (vol > maxVolume) maxVolume = vol;
+  }
+  var rows = list.map(function (item) {
+    var cat = PMD.CATEGORY_MAP[item.id] || PMD.CATEGORY_MAP.other;
+    var pct = Math.max(4, Math.round(((item.income + item.expense) / maxVolume) * 100));
+    var nCls = item.net > 0 ? 'pmd-pos' : (item.net < 0 ? 'pmd-neg' : '');
+    return '<tr class="pmd-jump-cat" data-cat="' + PMD.escHtml(item.id) + '" style="cursor:pointer;" title="Kliknutím vyfiltruješ historii této kategorie">' +
+      '<td><span class="pmd-cat-badge"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span><b>' + PMD.escHtml(cat.label) + '</b></span></td>' +
+      '<td><span class="pmd-bar-track"><span class="pmd-bar-fill" style="width:' + pct + '%;background:' + cat.color + ';"></span></span></td>' +
+      '<td class="pmd-num">' + item.count + '×</td>' +
+      '<td class="pmd-num pmd-pos">+' + PMD.formatNum(item.income) + '</td>' +
+      '<td class="pmd-num pmd-neg">-' + PMD.formatNum(item.expense) + '</td>' +
+      '<td class="pmd-num ' + nCls + '" style="font-weight:700;">' + PMD.formatSigned(item.net) + '</td></tr>';
+  });
+  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Kategorie</th><th>Objem</th><th class="pmd-num">Počet</th><th class="pmd-num">Příjem</th><th class="pmd-num">Výdej</th><th class="pmd-num">Čistá bilance</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+};
+
+PMD.buildWorldsTableHtml = function (summary) {
+  var list = summary.byWorld;
+  if (list.length === 0) return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">V tomto období zatím nejsou žádná data po světech.</div>';
+  var mainW = PMD.getMainWorldCode();
+  var rows = list.map(function (w) {
+    var nCls = w.net > 0 ? 'pmd-pos' : (w.net < 0 ? 'pmd-neg' : '');
+    var label = w.world === 'mobil'
+      ? 'MOBIL (mimo prohlížeč)'
+      : (w.world === mainW ? (w.world.toUpperCase() + ' ⭐ (Hlavní)') : w.world.toUpperCase());
+    return '<tr class="pmd-jump-world" data-world="' + PMD.escHtml(w.world) + '" style="cursor:pointer;" title="Kliknutím zobrazíš pohyby tohoto světa">' +
+      '<td><span class="pmd-world-badge">' + PMD.escHtml(label) + '</span></td>' +
+      '<td class="pmd-num">' + w.count + '×</td>' +
+      '<td class="pmd-num pmd-pos">+' + PMD.formatNum(w.income) + '</td>' +
+      '<td class="pmd-num pmd-neg">-' + PMD.formatNum(w.expense) + '</td>' +
+      '<td class="pmd-num ' + nCls + '" style="font-weight:700;">' + PMD.formatSigned(w.net) + '</td></tr>';
+  });
+  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Svět</th><th class="pmd-num">Počet akcí</th><th class="pmd-num">Příjem</th><th class="pmd-num">Výdej</th><th class="pmd-num">Čistá bilance</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+};
+
+PMD.downloadBlob = function (blob, filename) {
+  if (globalThis.FH && FH.Main && typeof FH.Main.ExportFile === 'function') {
+    FH.Main.ExportFile(blob, filename);
+    return;
+  }
+  var url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click();
+  setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 500);
+};
+
+PMD.exportCsv = function () {
+  var list = PMD.getFilteredTransactions();
+  var lines = ['Datum a cas;Svet;Kategorie;Detail;Poznamka;Zmena;Zustatek;Sluzba FoE'];
+  var cleanCell = function (s) { return '"' + String(s || '').replace(/"/g, '""') + '"'; };
+  for (var i = 0; i < list.length; i++) {
+    var tx = list[i], cat = PMD.CATEGORY_MAP[tx.category] || PMD.CATEGORY_MAP.other;
+    lines.push([cleanCell(PMD.formatDateTime(tx.ts)), cleanCell((tx.world || '').toUpperCase()), cleanCell(cat.label), cleanCell(tx.detail), cleanCell(tx.note), tx.delta, tx.balanceAfter !== null ? tx.balanceAfter : '', cleanCell(tx.method)].join(';'));
+  }
+  PMD.downloadBlob(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), 'pm-diamanty-' + PMD.toDateInputStr(Date.now()) + '.csv');
+};
+
+PMD.exportJson = function () {
+  PMD.downloadBlob(new Blob([JSON.stringify(PMD.ledger, null, 2)], { type: 'application/json;charset=utf-8' }), 'pm-diamanty-zaloha-' + PMD.toDateInputStr(Date.now()) + '.json');
+};
+
+PMD.importJsonFile = function (file) {
+  if (!file) return;
+  var reader = new FileReader();
+  reader.onload = function (evt) {
+    try {
+      var incoming = PMD.normalizeLedger(JSON.parse(evt.target.result));
+      PMD.mutateLedger(function (fresh) {
+        var existingIds = new Set(fresh.transactions.map(function (t) { return t.id; })), added = 0;
+        for (var i = 0; i < incoming.transactions.length; i++) {
+          var tx = incoming.transactions[i];
+          if (!existingIds.has(tx.id)) { fresh.transactions.push(tx); existingIds.add(tx.id); added++; }
+        }
+        for (var w = 0; w < incoming.knownWorlds.length; w++) {
+          if (fresh.knownWorlds.indexOf(incoming.knownWorlds[w]) === -1) fresh.knownWorlds.push(incoming.knownWorlds[w]);
+        }
+        if (fresh.lastBalance === null && incoming.lastBalance !== null) fresh.lastBalance = incoming.lastBalance;
+        alert('Import dokončen. Přidáno nových záznamů: ' + added);
+        return true;
+      });
+    } catch (e) { alert('Soubor se nepodařilo načíst — neplatný JSON formát.'); }
+  };
+  reader.readAsText(file, 'UTF-8');
+};
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
 PMD.toggleBox = function () {
   if (!globalThis.jQuery) return;
   if ($('#PmDiamondsBox').length > 0) {
@@ -1331,10 +1869,18 @@ PMD.syncWorldSelectOptions = function () {
   var $sel = $('#pmd-world-select');
   if ($sel.length === 0) return;
   var worlds = PMD.getAllSelectableWorlds(), currentVal = PMD.uiState.world;
+  var mainW = PMD.getMainWorldCode();
+  var realWorlds = worlds.filter(function (w) { return w !== 'mobil'; });
   var html = ['<option value="all">🌍 Všechny světy (' + worlds.length + ')</option>'];
+  if (realWorlds.length >= 2) {
+    html.push('<option value="main_h"' + (currentVal === 'main_h' ? ' selected' : '') + '>⭐ Hlavní svět (' + mainW.toUpperCase() + ')</option>');
+    html.push('<option value="farms"' + (currentVal === 'farms' ? ' selected' : '') + '>🌾 Farma (světy mimo ' + mainW.toUpperCase() + ')</option>');
+  }
   for (var i = 0; i < worlds.length; i++) {
     var w = worlds[i];
-    var label = w === 'mobil' ? '📱 MOBIL (mimo prohlížeč)' : ('🌍 ' + w.toUpperCase());
+    var label = w === 'mobil'
+      ? '📱 MOBIL (mimo prohlížeč)'
+      : ('🌍 ' + w.toUpperCase() + (w === mainW ? ' ⭐' : ''));
     html.push('<option value="' + PMD.escHtml(w) + '"' + (currentVal === w ? ' selected' : '') + '>' + PMD.escHtml(label) + '</option>');
   }
   $sel.html(html.join(''));
@@ -1365,6 +1911,7 @@ PMD.buildBoxSkeleton = function () {
     '      <span>–</span>',
     '      <input type="date" id="pmd-date-to" class="pmd-input" value="' + PMD.escHtml(s.dateTo) + '" />',
     '    </span>',
+    '    <span id="pmd-action-chip-wrap"></span>',
     '  </div>',
     '  <div class="pmd-filter-row">',
     '    <select id="pmd-world-select" class="pmd-select"></select>',
@@ -1429,7 +1976,15 @@ PMD.renderDynamicSections = function () {
   var syncInfo = PMD.bridgeActive
     ? ('🟢 Společná pokladna všech světů • Aktuální svět: ' + PMD.getCurrentWorld().toUpperCase())
     : ('🟡 Lokální režim světa ' + PMD.getCurrentWorld().toUpperCase());
-  $('#pmd-sync-label').text(syncInfo + ' • © 2026 Created by Pavel Mareš');
+  $('#pmd-sync-label').text(syncInfo + ' • v' + PMD.VERSION + ' • © 2026 Created by Pavel Mareš');
+
+  var actF = (PMD.uiState.actionFilter || '').trim();
+  var $chipWrap = $('#pmd-action-chip-wrap');
+  if ($chipWrap.length > 0) {
+    $chipWrap.html(actF
+      ? ('<span class="pmd-action-filter-chip">🔍 Akce: ' + PMD.escHtml(actF) + '<button type="button" class="pmd-action-filter-x" id="pmd-clear-action" title="Zrušit filtr akce">✖</button></span>')
+      : '');
+  }
 
   var netCls = summary.net > 0 ? 'pmd-pos' : (summary.net < 0 ? 'pmd-neg' : '');
   var kpiHtml = [
@@ -1447,144 +2002,19 @@ PMD.renderDynamicSections = function () {
     '<div class="pmd-tabs-bar">',
     '  <div class="pmd-tabs-left">',
     '    <button type="button" class="pmd-tab-btn' + (tab === 'history' ? ' active' : '') + '" data-tab="history">📜 Historie (' + filtered.length + ')</button>',
+    '    <button type="button" class="pmd-tab-btn' + (tab === 'actions' ? ' active' : '') + '" data-tab="actions">🔍 Podle akce (' + summary.byAction.length + ')</button>',
     '    <button type="button" class="pmd-tab-btn' + (tab === 'categories' ? ' active' : '') + '" data-tab="categories">📊 Podle kategorií (' + summary.byCategory.length + ')</button>',
     '    <button type="button" class="pmd-tab-btn' + (tab === 'worlds' ? ' active' : '') + '" data-tab="worlds">🌍 Podle světů (' + summary.byWorld.length + ')</button>',
     '  </div>',
     '  <div><button type="button" class="pmd-pill" id="pmd-btn-toggle-manual">➕ Ruční zápis</button></div>',
     '</div>'
   ].join('');
-  var bodyHtml = tab === 'categories'
-    ? PMD.buildCategoriesTableHtml(summary)
-    : (tab === 'worlds' ? PMD.buildWorldsTableHtml(summary) : PMD.buildHistoryTableHtml(filtered));
+  var bodyHtml = tab === 'actions'
+    ? PMD.buildActionsTableHtml(summary)
+    : (tab === 'categories'
+      ? PMD.buildCategoriesTableHtml(summary)
+      : (tab === 'worlds' ? PMD.buildWorldsTableHtml(summary) : PMD.buildHistoryTableHtml(filtered)));
   $('#pmd-content-area').html(tabsHtml + bodyHtml);
-};
-
-PMD.buildHistoryTableHtml = function (list) {
-  if (list.length === 0) {
-    return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">Žádné diamantové pohyby pro zvolený filtr. Jakmile ve hře získáš nebo utratíš diamanty, záznam se sem okamžitě připíše.</div>';
-  }
-  var max = Math.min(list.length, PMD.rowLimit), rows = [];
-  for (var i = 0; i < max; i++) {
-    var tx = list[i], cat = PMD.CATEGORY_MAP[tx.category] || PMD.CATEGORY_MAP.other;
-    var dCls = tx.delta > 0 ? 'pmd-pos' : 'pmd-neg';
-    var noteHtml = tx.note ? (' <span style="color:#fde047;">[' + PMD.escHtml(tx.note) + ']</span>') : '';
-    var methodTip = tx.method ? (' title="Služba FoE: ' + PMD.escHtml(tx.method) + '"') : '';
-    var catCell = '';
-    if (PMD.editingCatTxId === tx.id) {
-      var opts = PMD.CATEGORIES.map(function (c) {
-        return '<option value="' + c.id + '"' + (c.id === tx.category ? ' selected' : '') + '>' + PMD.escHtml(c.short) + '</option>';
-      }).join('');
-      catCell = '<select class="pmd-select pmd-inline-cat" style="padding:1px 4px;font-size:11px;">' + opts + '</select>';
-    } else {
-      catCell = '<span class="pmd-cat-badge pmd-change-cat" style="cursor:pointer;" title="Kliknutím změníš kategorii (např. na Nákup za peníze)"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span>' + PMD.escHtml(cat.short) + '</span>';
-    }
-    rows.push(
-      '<tr data-txid="' + PMD.escHtml(tx.id) + '">' +
-      '<td style="white-space:nowrap;color:#cbd5e1;">' + PMD.formatDateTime(tx.ts) + '</td>' +
-      '<td><span class="pmd-world-badge">' + PMD.escHtml(tx.world || '—') + '</span></td>' +
-      '<td>' + catCell + '</td>' +
-      '<td' + methodTip + '>' + PMD.escHtml(tx.detail || cat.label) + noteHtml + '</td>' +
-      '<td class="pmd-num ' + dCls + '" style="font-weight:700;">' + PMD.formatSigned(tx.delta) + '</td>' +
-      '<td class="pmd-num pmd-muted">' + (tx.balanceAfter !== null ? PMD.formatNum(tx.balanceAfter) : '—') + '</td>' +
-      '<td style="white-space:nowrap;text-align:right;">' +
-        '<button type="button" class="pmd-icon-btn pmd-edit-note" title="Upravit poznámku">✏️</button>' +
-        '<button type="button" class="pmd-icon-btn pmd-del-tx" title="Smazat záznam">🗑️</button>' +
-      '</td></tr>'
-    );
-  }
-  var moreBtn = list.length > max
-    ? '<div style="padding:8px;text-align:center;"><button type="button" class="pmd-pill" id="pmd-load-more">Zobrazit další (' + (list.length - max) + ' zbývá)</button></div>'
-    : '';
-  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Datum a čas</th><th>Svět</th><th>Kategorie</th><th>Detail akce</th><th class="pmd-num">Změna</th><th class="pmd-num">Zůstatek</th><th></th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + moreBtn + '</div>';
-};
-
-PMD.buildCategoriesTableHtml = function (summary) {
-  var list = summary.byCategory;
-  if (list.length === 0) return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">V tomto období zatím nejsou žádná data.</div>';
-  var maxVolume = 1;
-  for (var i = 0; i < list.length; i++) {
-    var vol = list[i].income + list[i].expense;
-    if (vol > maxVolume) maxVolume = vol;
-  }
-  var rows = list.map(function (item) {
-    var cat = PMD.CATEGORY_MAP[item.id] || PMD.CATEGORY_MAP.other;
-    var pct = Math.max(4, Math.round(((item.income + item.expense) / maxVolume) * 100));
-    var nCls = item.net > 0 ? 'pmd-pos' : (item.net < 0 ? 'pmd-neg' : '');
-    return '<tr class="pmd-jump-cat" data-cat="' + PMD.escHtml(item.id) + '" style="cursor:pointer;" title="Kliknutím vyfiltruješ historii této kategorie">' +
-      '<td><span class="pmd-cat-badge"><span class="pmd-cat-dot" style="background:' + cat.color + ';"></span><b>' + PMD.escHtml(cat.label) + '</b></span></td>' +
-      '<td><span class="pmd-bar-track"><span class="pmd-bar-fill" style="width:' + pct + '%;background:' + cat.color + ';"></span></span></td>' +
-      '<td class="pmd-num">' + item.count + '×</td>' +
-      '<td class="pmd-num pmd-pos">+' + PMD.formatNum(item.income) + '</td>' +
-      '<td class="pmd-num pmd-neg">-' + PMD.formatNum(item.expense) + '</td>' +
-      '<td class="pmd-num ' + nCls + '" style="font-weight:700;">' + PMD.formatSigned(item.net) + '</td></tr>';
-  });
-  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Kategorie</th><th>Objem</th><th class="pmd-num">Počet</th><th class="pmd-num">Příjem</th><th class="pmd-num">Výdej</th><th class="pmd-num">Čistá bilance</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
-};
-
-PMD.buildWorldsTableHtml = function (summary) {
-  var list = summary.byWorld;
-  if (list.length === 0) return '<div class="pmd-table-wrap" style="padding:24px;text-align:center;color:#94a3b8;">V tomto období zatím nejsou žádná data po světech.</div>';
-  var rows = list.map(function (w) {
-    var nCls = w.net > 0 ? 'pmd-pos' : (w.net < 0 ? 'pmd-neg' : '');
-    var label = w.world === 'mobil' ? 'MOBIL (mimo prohlížeč)' : w.world.toUpperCase();
-    return '<tr class="pmd-jump-world" data-world="' + PMD.escHtml(w.world) + '" style="cursor:pointer;" title="Kliknutím zobrazíš pohyby tohoto světa">' +
-      '<td><span class="pmd-world-badge">' + PMD.escHtml(label) + '</span></td>' +
-      '<td class="pmd-num">' + w.count + '×</td>' +
-      '<td class="pmd-num pmd-pos">+' + PMD.formatNum(w.income) + '</td>' +
-      '<td class="pmd-num pmd-neg">-' + PMD.formatNum(w.expense) + '</td>' +
-      '<td class="pmd-num ' + nCls + '" style="font-weight:700;">' + PMD.formatSigned(w.net) + '</td></tr>';
-  });
-  return '<div class="pmd-table-wrap"><table class="pmd-table"><thead><tr><th>Svět</th><th class="pmd-num">Počet akcí</th><th class="pmd-num">Příjem</th><th class="pmd-num">Výdej</th><th class="pmd-num">Čistá bilance</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
-};
-
-PMD.downloadBlob = function (blob, filename) {
-  if (globalThis.FH && FH.Main && typeof FH.Main.ExportFile === 'function') {
-    FH.Main.ExportFile(blob, filename);
-    return;
-  }
-  var url = URL.createObjectURL(blob), a = document.createElement('a');
-  a.href = url; a.download = filename;
-  document.body.appendChild(a); a.click();
-  setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 500);
-};
-
-PMD.exportCsv = function () {
-  var list = PMD.getFilteredTransactions();
-  var lines = ['Datum a cas;Svet;Kategorie;Detail;Poznamka;Zmena;Zustatek;Sluzba FoE'];
-  var cleanCell = function (s) { return '"' + String(s || '').replace(/"/g, '""') + '"'; };
-  for (var i = 0; i < list.length; i++) {
-    var tx = list[i], cat = PMD.CATEGORY_MAP[tx.category] || PMD.CATEGORY_MAP.other;
-    lines.push([cleanCell(PMD.formatDateTime(tx.ts)), cleanCell((tx.world || '').toUpperCase()), cleanCell(cat.label), cleanCell(tx.detail), cleanCell(tx.note), tx.delta, tx.balanceAfter !== null ? tx.balanceAfter : '', cleanCell(tx.method)].join(';'));
-  }
-  PMD.downloadBlob(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), 'pm-diamanty-' + PMD.toDateInputStr(Date.now()) + '.csv');
-};
-
-PMD.exportJson = function () {
-  PMD.downloadBlob(new Blob([JSON.stringify(PMD.ledger, null, 2)], { type: 'application/json;charset=utf-8' }), 'pm-diamanty-zaloha-' + PMD.toDateInputStr(Date.now()) + '.json');
-};
-
-PMD.importJsonFile = function (file) {
-  if (!file) return;
-  var reader = new FileReader();
-  reader.onload = function (evt) {
-    try {
-      var incoming = PMD.normalizeLedger(JSON.parse(evt.target.result));
-      PMD.mutateLedger(function (fresh) {
-        var existingIds = new Set(fresh.transactions.map(function (t) { return t.id; })), added = 0;
-        for (var i = 0; i < incoming.transactions.length; i++) {
-          var tx = incoming.transactions[i];
-          if (!existingIds.has(tx.id)) { fresh.transactions.push(tx); existingIds.add(tx.id); added++; }
-        }
-        for (var w = 0; w < incoming.knownWorlds.length; w++) {
-          if (fresh.knownWorlds.indexOf(incoming.knownWorlds[w]) === -1) fresh.knownWorlds.push(incoming.knownWorlds[w]);
-        }
-        if (fresh.lastBalance === null && incoming.lastBalance !== null) fresh.lastBalance = incoming.lastBalance;
-        alert('Import dokončen. Přidáno nových záznamů: ' + added);
-        return true;
-      });
-    } catch (e) { alert('Soubor se nepodařilo načíst — neplatný JSON formát.'); }
-  };
-  reader.readAsText(file, 'UTF-8');
 };
 
 PMD.bindBoxEvents = function () {
@@ -1604,7 +2034,12 @@ PMD.bindBoxEvents = function () {
   });
   $box.on('change.pmd', '#pmd-world-select', function () { PMD.uiState.world = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
   $box.on('change.pmd', '#pmd-dir-select', function () { PMD.uiState.direction = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
-  $box.on('change.pmd', '#pmd-cat-select', function () { PMD.uiState.category = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
+  $box.on('change.pmd', '#pmd-cat-select', function () {
+    PMD.uiState.category = $(this).val();
+    PMD.uiState.actionFilter = '';
+    PMD.rowLimit = 300;
+    PMD.renderDynamicSections();
+  });
   $box.on('input.pmd', '#pmd-search-input', function () { PMD.uiState.search = $(this).val(); PMD.rowLimit = 300; PMD.renderDynamicSections(); });
   $box.on('change.pmd', '#pmd-inc-ext', function () {
     PMD.uiState.includeExternal = $(this).prop('checked');
@@ -1618,13 +2053,37 @@ PMD.bindBoxEvents = function () {
   $box.on('click.pmd', '#pmd-load-more', function () { PMD.rowLimit += 300; PMD.renderDynamicSections(); });
   $box.on('click.pmd', '.pmd-jump-cat', function () {
     var catId = $(this).data('cat');
-    PMD.uiState.category = catId; PMD.uiState.activeTab = 'history';
-    $('#pmd-cat-select').val(catId); PMD.renderDynamicSections();
+    PMD.uiState.category = catId;
+    PMD.uiState.actionFilter = '';
+    PMD.uiState.activeTab = 'history';
+    $('#pmd-cat-select').val(catId);
+    PMD.renderDynamicSections();
+  });
+  $box.on('click.pmd', '.pmd-jump-action', function () {
+    var act = String($(this).attr('data-action') || '');
+    var catId = String($(this).attr('data-cat') || '');
+    if (!act) return;
+    PMD.uiState.actionFilter = (PMD.uiState.actionFilter === act && PMD.uiState.activeTab === 'history') ? '' : act;
+    if (catId && PMD.CATEGORY_MAP[catId]) {
+      PMD.uiState.category = catId;
+      $('#pmd-cat-select').val(catId);
+    }
+    PMD.uiState.activeTab = 'history';
+    PMD.rowLimit = 300;
+    PMD.renderDynamicSections();
+  });
+  $box.on('click.pmd', '#pmd-clear-action', function () {
+    PMD.uiState.actionFilter = '';
+    PMD.rowLimit = 300;
+    PMD.renderDynamicSections();
   });
   $box.on('click.pmd', '.pmd-jump-world', function () {
     var wId = $(this).data('world');
-    PMD.uiState.world = wId; PMD.uiState.activeTab = 'history';
-    $('#pmd-world-select').val(wId); PMD.renderDynamicSections();
+    if (!wId) return;
+    PMD.uiState.world = wId;
+    PMD.uiState.activeTab = 'history';
+    $('#pmd-world-select').val(wId);
+    PMD.renderDynamicSections();
   });
   $box.on('click.pmd', '.pmd-change-cat', function () {
     PMD.editingCatTxId = $(this).closest('tr').data('txid');
@@ -1638,6 +2097,7 @@ PMD.bindBoxEvents = function () {
       var target = fresh.transactions.find(function (t) { return t.id === txId; });
       if (!target || !PMD.CATEGORY_MAP[newCat]) return false;
       target.category = newCat;
+      target.catLocked = true;
       return true;
     });
   });
@@ -1654,7 +2114,7 @@ PMD.bindBoxEvents = function () {
     var curWorld = PMD.getCurrentWorld(), ts = Date.now();
     PMD.uiState.showManualForm = false; PMD.renderManualForm();
     PMD.mutateLedger(function (fresh) {
-      fresh.transactions.unshift({ id: PMD.makeTxId(curWorld, ts, delta), ts: ts, world: curWorld, delta: delta, balanceAfter: fresh.lastBalance, category: cat, detail: detail, method: 'Manual.entry', note: '' });
+      fresh.transactions.unshift({ id: PMD.makeTxId(curWorld, ts, delta), ts: ts, world: curWorld, delta: delta, balanceAfter: fresh.lastBalance, category: cat, detail: detail, method: 'Manual.entry', note: '', catLocked: true });
       return true;
     });
   });
