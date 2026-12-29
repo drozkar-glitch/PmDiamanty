@@ -3,7 +3,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.1.1';
+PMD.VERSION = '1.1.2';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 
@@ -118,6 +118,42 @@ PMD.reclassifyLegacyTx = function (cat, detail, method, delta, catLocked) {
   return { category: cat, detail: detail };
 };
 
+PMD.collapsePhantomBounces = function (list) {
+  if (!Array.isArray(list) || list.length < 3) return list;
+  var out = list.slice();
+  var i = 0;
+  while (i + 2 < out.length) {
+    var newer = out[i], bounce = out[i + 1], older = out[i + 2];
+    if (
+      bounce && newer && older &&
+      bounce.category === 'external' && !bounce.catLocked && !bounce.note &&
+      newer.category !== 'external' && newer.category !== 'manual' && !newer.catLocked &&
+      typeof newer.balanceAfter === 'number' && typeof bounce.balanceAfter === 'number' && typeof older.balanceAfter === 'number' &&
+      Math.abs(newer.ts - bounce.ts) <= 30000 && Math.abs(bounce.ts - older.ts) <= 30000
+    ) {
+      var matchedEcho = false;
+      for (var m = i + 2; m < out.length && m <= i + 6; m++) {
+        var prev = out[m];
+        if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 60000) break;
+        var prevBefore = prev.balanceAfter - prev.delta;
+        if (bounce.balanceAfter === prevBefore || (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)) {
+          matchedEcho = true;
+          break;
+        }
+      }
+      var fixedDelta = newer.delta + bounce.delta;
+      if (matchedEcho && fixedDelta !== 0 && (older.balanceAfter + fixedDelta) === newer.balanceAfter) {
+        newer.delta = fixedDelta;
+        out.splice(i + 1, 1);
+        if (i > 0) i--;
+        continue;
+      }
+    }
+    i++;
+  }
+  return out;
+};
+
 PMD.normalizeLedger = function (raw) {
   var base = PMD.createEmptyLedger();
   if (!raw || typeof raw !== 'object') return base;
@@ -163,6 +199,7 @@ PMD.normalizeLedger = function (raw) {
       if (w && w !== 'mobil' && base.knownWorlds.indexOf(w) === -1) base.knownWorlds.push(w);
     }
     clean.sort(function (a, b) { return b.ts - a.ts; });
+    clean = PMD.collapsePhantomBounces(clean);
     if (clean.length > PMD.MAX_TRANSACTIONS) clean.length = PMD.MAX_TRANSACTIONS;
     base.transactions = clean;
   }
@@ -269,7 +306,9 @@ PMD.initStorage = async function () {
   var raw = await PMD.storageGet(PMD.getStorageKey());
   PMD.ledger = PMD.normalizeLedger(raw);
   var curWorld = PMD.getCurrentWorld();
+  var rawCount = (raw && Array.isArray(raw.transactions)) ? raw.transactions.length : 0;
   var needsSave = Boolean(raw && raw.version !== 2) ||
+    Boolean(raw && rawCount !== PMD.ledger.transactions.length) ||
     Boolean(curWorld && (!raw || !Array.isArray(raw.knownWorlds) || raw.knownWorlds.indexOf(curWorld) === -1));
   if (needsSave) {
     await PMD.storageSet(PMD.getStorageKey(), PMD.ledger);

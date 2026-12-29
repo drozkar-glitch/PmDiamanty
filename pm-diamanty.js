@@ -9,7 +9,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.1.1';
+PMD.VERSION = '1.1.2';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 
@@ -124,6 +124,42 @@ PMD.reclassifyLegacyTx = function (cat, detail, method, delta, catLocked) {
   return { category: cat, detail: detail };
 };
 
+PMD.collapsePhantomBounces = function (list) {
+  if (!Array.isArray(list) || list.length < 3) return list;
+  var out = list.slice();
+  var i = 0;
+  while (i + 2 < out.length) {
+    var newer = out[i], bounce = out[i + 1], older = out[i + 2];
+    if (
+      bounce && newer && older &&
+      bounce.category === 'external' && !bounce.catLocked && !bounce.note &&
+      newer.category !== 'external' && newer.category !== 'manual' && !newer.catLocked &&
+      typeof newer.balanceAfter === 'number' && typeof bounce.balanceAfter === 'number' && typeof older.balanceAfter === 'number' &&
+      Math.abs(newer.ts - bounce.ts) <= 30000 && Math.abs(bounce.ts - older.ts) <= 30000
+    ) {
+      var matchedEcho = false;
+      for (var m = i + 2; m < out.length && m <= i + 6; m++) {
+        var prev = out[m];
+        if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 60000) break;
+        var prevBefore = prev.balanceAfter - prev.delta;
+        if (bounce.balanceAfter === prevBefore || (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)) {
+          matchedEcho = true;
+          break;
+        }
+      }
+      var fixedDelta = newer.delta + bounce.delta;
+      if (matchedEcho && fixedDelta !== 0 && (older.balanceAfter + fixedDelta) === newer.balanceAfter) {
+        newer.delta = fixedDelta;
+        out.splice(i + 1, 1);
+        if (i > 0) i--;
+        continue;
+      }
+    }
+    i++;
+  }
+  return out;
+};
+
 PMD.normalizeLedger = function (raw) {
   var base = PMD.createEmptyLedger();
   if (!raw || typeof raw !== 'object') return base;
@@ -169,6 +205,7 @@ PMD.normalizeLedger = function (raw) {
       if (w && w !== 'mobil' && base.knownWorlds.indexOf(w) === -1) base.knownWorlds.push(w);
     }
     clean.sort(function (a, b) { return b.ts - a.ts; });
+    clean = PMD.collapsePhantomBounces(clean);
     if (clean.length > PMD.MAX_TRANSACTIONS) clean.length = PMD.MAX_TRANSACTIONS;
     base.transactions = clean;
   }
@@ -275,7 +312,9 @@ PMD.initStorage = async function () {
   var raw = await PMD.storageGet(PMD.getStorageKey());
   PMD.ledger = PMD.normalizeLedger(raw);
   var curWorld = PMD.getCurrentWorld();
+  var rawCount = (raw && Array.isArray(raw.transactions)) ? raw.transactions.length : 0;
   var needsSave = Boolean(raw && raw.version !== 2) ||
+    Boolean(raw && rawCount !== PMD.ledger.transactions.length) ||
     Boolean(curWorld && (!raw || !Array.isArray(raw.knownWorlds) || raw.knownWorlds.indexOf(curWorld) === -1));
   if (needsSave) {
     await PMD.storageSet(PMD.getStorageKey(), PMD.ledger);
@@ -1541,6 +1580,34 @@ PMD.isDuplicateExternal = function (fresh, delta, newBalance, ts) {
   return !!(top && top.category === 'external' && top.delta === delta && top.balanceAfter === newBalance && Math.abs(top.ts - ts) < 15000);
 };
 
+PMD.isStalePassiveEcho = function (fresh, candidateBalance, refTs, curWorld) {
+  if (!fresh || typeof candidateBalance !== 'number') return false;
+  var checkTs = refTs || Date.now();
+  if (
+    PMD.bridgeActive &&
+    fresh.lastUpdatedTs > 0 &&
+    (checkTs - fresh.lastUpdatedTs) < 20000 &&
+    fresh.lastWorld &&
+    fresh.lastWorld !== 'mobil' &&
+    fresh.lastWorld !== curWorld &&
+    typeof document !== 'undefined' &&
+    document.hidden
+  ) {
+    return true;
+  }
+  var txs = Array.isArray(fresh.transactions) ? fresh.transactions : [];
+  for (var i = 0; i < txs.length && i < 15; i++) {
+    var tx = txs[i];
+    if (!tx || Math.abs(checkTs - tx.ts) > 35000) break;
+    if (tx.category === 'external') continue;
+    if (typeof tx.balanceAfter === 'number') {
+      var txBefore = tx.balanceAfter - tx.delta;
+      if (candidateBalance === tx.balanceAfter || candidateBalance === txBefore) return true;
+    }
+  }
+  return false;
+};
+
 PMD.commitActiveBatch = function (newBalance, packets, prePassiveSnapshot) {
   var nowTs = Date.now(), curWorld = PMD.getCurrentWorld();
   return PMD.mutateLedger(function (fresh) {
@@ -1550,7 +1617,12 @@ PMD.commitActiveBatch = function (newBalance, packets, prePassiveSnapshot) {
       fresh.initializedAt = nowTs; fresh.lastUpdatedTs = nowTs; fresh.lastWorld = curWorld;
       return true;
     }
-    if (prePassiveSnapshot && typeof prePassiveSnapshot.balance === 'number' && fresh.lastBalance !== prePassiveSnapshot.balance) {
+    if (
+      prePassiveSnapshot &&
+      typeof prePassiveSnapshot.balance === 'number' &&
+      fresh.lastBalance !== prePassiveSnapshot.balance &&
+      !PMD.isStalePassiveEcho(fresh, prePassiveSnapshot.balance, prePassiveSnapshot.ts, curWorld)
+    ) {
       var extDelta = prePassiveSnapshot.balance - fresh.lastBalance;
       if (extDelta !== 0 && !PMD.isDuplicateExternal(fresh, extDelta, prePassiveSnapshot.balance, prePassiveSnapshot.ts)) {
         var extW = PMD.bridgeActive ? 'mobil' : curWorld;
@@ -1588,6 +1660,7 @@ PMD.schedulePassiveCheck = function (newBalance, packets) {
         return true;
       }
       if (fresh.lastUpdatedTs > detectedTs) return false;
+      if (PMD.isStalePassiveEcho(fresh, newBalance, detectedTs, curWorld)) return false;
       var delta = newBalance - fresh.lastBalance;
       if (delta === 0 || PMD.isDuplicateExternal(fresh, delta, newBalance, detectedTs)) { fresh.lastBalance = newBalance; return false; }
       var info = PMD.classifyBatch(packets, delta), txWorld = info.worldOverride || (PMD.bridgeActive ? 'mobil' : curWorld);
@@ -1605,7 +1678,9 @@ PMD.schedulePassiveCheck = function (newBalance, packets) {
 PMD.processBatch = function (packets, hadStockSignal) {
   if (packets && packets.length > 0) PMD.updateContextFromBatch(packets);
   var newPremium = PMD.extractPremiumBalance(packets || []);
-  if (newPremium === null && hadStockSignal) newPremium = PMD.readHammerPremium();
+  if (newPremium === null && hadStockSignal && PMD.ledger.lastBalance === null) {
+    newPremium = PMD.readHammerPremium();
+  }
   if (newPremium === null) return;
   PMD.initialStockChecked = true;
   var previewDelta = (PMD.ledger.lastBalance !== null) ? (newPremium - PMD.ledger.lastBalance) : 0;

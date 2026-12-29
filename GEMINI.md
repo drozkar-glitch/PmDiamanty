@@ -25,6 +25,9 @@ Samostatný rozšiřující modul pro doplněk **Forge Hammer** ve hře **Forge 
 9. `src/04b-box-ui.js` — Okno `PmDiamondsBox` přes `FH.HTML.Box`, KPI karty, filtry a obsluha událostí.
 
 ## Poslední hotové změny
+- **v1.1.2 (2026-12-29):**
+  - Ochrana proti falešným pasivním odskokům mezi více současně otevřenými světy (`isStalePassiveEcho` v `src/03b-proxy-menu.js`): při `ResourcesUpdated` (např. přijatý obchod na tržišti přes WebSocket `trade_accepted` ve vedlejším panelu) se již nečte zastaralé `FH.RessourceStock.premium` z paměti a pasivní kontrola ignoruje opožděné ozvěny zůstatků, které už byly v posledních `35 s` zapsány aktivní akcí.
+  - Automatické vyčištění existujících falešných dvojic odskoku (`collapsePhantomBounces` v `src/01-state-bridge.js`): pokud pasivní `external` záznam bez poznámky na pár vteřin vrátil zůstatek na předchozí hodnotu a bezprostředně následující herní záznam ho vykompenzoval (např. `-50 MOBIL` + `+100 CZ6` při nákupu `+50` dia), falešný `MOBIL` řádek se automaticky odstraní a navazující záznam se srovná na skutečnou změnu (`+50`).
 - **v1.1.1 (2026-12-28):**
   - Přesné vyhodnocení `ResourceShopService.buyOffer` a `buyResources` podle skutečně nakoupené měny (`responseData.gains.resources` + `postData.requestData` + české názvy z `FH.Goods.Data[id].name`), takže nákupy měny v eventech (např. `-1 190` / `-2 995` dia za Dřevěné zvonky) se 100% zařadí do **`Eventy`** (`Herní událost: Nákup N× <měna>`) i tehdy, když bylo těsně předtím otevřené CB.
   - Rychlá 1-klik oprava starších `MOBIL` záznamů v tabulce Historie: při přepnutí kategorie z `Mobil / Mimo` např. na `Eventy` se záznamu automaticky přepíše svět z `MOBIL` na aktuální svět (`CZ8`) a vyčistí se obecný popis; navíc přibyla možnost kliknutím na odznak světa v řádku přímo změnit svět libovolného záznamu.
