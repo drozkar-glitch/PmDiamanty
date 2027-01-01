@@ -352,6 +352,11 @@ PMD.bindBoxEvents = function () {
     PMD.mutateLedger(function (fresh) {
       var before = fresh.transactions.length;
       fresh.transactions = fresh.transactions.filter(function (t) { return t.id !== txId; });
+      if (!Array.isArray(fresh.deletedIds)) fresh.deletedIds = [];
+      if (txId && fresh.deletedIds.indexOf(txId) === -1) {
+        fresh.deletedIds.push(String(txId));
+        if (fresh.deletedIds.length > 250) fresh.deletedIds = fresh.deletedIds.slice(-250);
+      }
       return fresh.transactions.length !== before;
     });
   });

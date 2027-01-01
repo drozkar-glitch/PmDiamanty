@@ -3,9 +3,10 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.1.3';
+PMD.VERSION = '1.1.4';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
+PMD.PAGE_BOOT_TS = Date.now();
 
 PMD.CATEGORIES = [
   { id: 'cb', label: 'Cechovní bitvy (CB)', short: 'CB', color: '#f59e0b' },
@@ -30,7 +31,20 @@ for (var cIdx = 0; cIdx < PMD.CATEGORIES.length; cIdx++) {
   PMD.CATEGORY_MAP[PMD.CATEGORIES[cIdx].id] = PMD.CATEGORIES[cIdx];
 }
 
+PMD.RECOVERED_20270101_TXS = [
+  { id: 'cz8_1798828668844_50_bushr', ts: 1798828668844, world: 'cz8', delta: 50, balanceAfter: 59989, category: 'cb', detail: 'Sezóna bitev Jaro 2027 — Nákup: 50 Diamanty', method: 'ItemStoreService.purchaseSlot', note: '' },
+  { id: 'cz8_1798811788139_50_8anqw', ts: 1798811788139, world: 'cz8', delta: 50, balanceAfter: 59939, category: 'cb', detail: 'Sezóna bitev Jaro 2027 — Nákup: 50 Diamanty', method: 'ItemStoreService.purchaseSlot', note: '' },
+  { id: 'cz8_1798811786676_50_c1xzo', ts: 1798811786676, world: 'cz8', delta: 50, balanceAfter: 59889, category: 'cb', detail: 'Sezóna bitev Jaro 2027 — Nákup: 50 Diamanty', method: 'ItemStoreService.purchaseSlot', note: '' },
+  { id: 'cz8_1798807203793_-1190_5tywn', ts: 1798807203793, world: 'cz8', delta: -1190, balanceAfter: 59839, category: 'event', detail: 'Herní událost: Nákup 100× Dřevěné zvonky', method: 'ResourceShopService.buyOffer', note: '' },
+  { id: 'cz8_1798805523701_-5_9tk4v', ts: 1798805523701, world: 'cz8', delta: -5, balanceAfter: 61029, category: 'city', detail: 'Hromadný sběr města (5 dia)', method: 'CityProductionService.pickupAll', note: '' },
+  { id: 'cz8_1798794938366_50_vsiqz', ts: 1798794938366, world: 'cz8', delta: 50, balanceAfter: 61034, category: 'cb', detail: 'Sezóna bitev Jaro 2027 — Nákup: 50 Diamanty', method: 'ItemStoreService.purchaseSlot', note: '' },
+  { id: 'cz8_1798794936884_50_0c09v', ts: 1798794936884, world: 'cz8', delta: 50, balanceAfter: 60984, category: 'cb', detail: 'Sezóna bitev Jaro 2027 — Nákup: 50 Diamanty', method: 'ItemStoreService.purchaseSlot', note: '' },
+  { id: 'cz8_1798783841981_-50_fdxm2', ts: 1798783841981, world: 'cz8', delta: -50, balanceAfter: 60934, category: 'other', detail: 'Neznámý výdej (původní akce přebita čtecím paketem QuestService)', method: 'QuestService.getQuestCategoryTimes', note: '' },
+  { id: 'cz7_1798783747164_45_zaw2c', ts: 1798783747164, world: 'cz7', delta: 45, balanceAfter: 60984, category: 'city', detail: 'Hromadný sběr města (čistý zisk po -5 dia)', method: 'CityProductionService.pickupAll', note: '' }
+];
+
 PMD.bridgeActive = false;
+PMD.loadedFromFallbackOnly = false;
 PMD.isReady = false;
 PMD.pendingRequests = new Map();
 PMD.writeChain = Promise.resolve();
@@ -52,12 +66,14 @@ PMD.uiState = {
 
 PMD.createEmptyLedger = function () {
   return {
-    version: 2,
+    version: 3,
     lastBalance: null,
     lastUpdatedTs: 0,
     lastWorld: '',
     initialBalance: null,
     initializedAt: 0,
+    recovered20270101: false,
+    deletedIds: [],
     knownWorlds: [],
     transactions: []
   };
@@ -149,32 +165,29 @@ PMD.collapsePhantomBounces = function (list) {
     }
     if (
       older && bounce && newer &&
-      isPassiveRow(bounce) &&
+      bounce.category === 'external' && !bounce.catLocked && !bounce.note &&
       newer.category !== 'external' && newer.category !== 'manual' && !newer.catLocked &&
       typeof newer.balanceAfter === 'number' && typeof bounce.balanceAfter === 'number' && typeof older.balanceAfter === 'number' &&
-      Math.abs(newer.ts - bounce.ts) <= 21600000 && Math.abs(bounce.ts - older.ts) <= 21600000
+      Math.abs(newer.ts - bounce.ts) <= 45000 && Math.abs(bounce.ts - older.ts) <= 45000 &&
+      (newer.delta * bounce.delta) < 0
     ) {
-      var matchedEcho = false;
-      for (var m = i + 2; m < out.length && m <= i + 25; m++) {
-        var prev = out[m];
-        if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 21600000) break;
-        var prevBefore = prev.balanceAfter - prev.delta;
-        var prevMidPickup = (prev.method === 'CityProductionService.pickupAll' && prev.delta > -5) ? (prevBefore - 5) : null;
-        if (
-          bounce.balanceAfter === prevBefore ||
-          (prevMidPickup !== null && bounce.balanceAfter === prevMidPickup) ||
-          (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)
-        ) {
-          matchedEcho = true;
-          break;
-        }
-      }
       var fixedDelta = newer.delta + bounce.delta;
-      if (matchedEcho && fixedDelta !== 0 && (older.balanceAfter + fixedDelta) === newer.balanceAfter) {
-        newer.delta = fixedDelta;
-        out.splice(i + 1, 1);
-        if (i > 0) i--;
-        continue;
+      if (fixedDelta !== 0 && (older.balanceAfter + fixedDelta) === newer.balanceAfter && bounce.balanceAfter === (older.balanceAfter + bounce.delta)) {
+        var matchedRecent = false;
+        for (var m = i + 2; m < out.length && m <= i + 10; m++) {
+          var prev = out[m];
+          if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 120000) break;
+          if (bounce.balanceAfter === (prev.balanceAfter - prev.delta) || (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)) {
+            matchedRecent = true;
+            break;
+          }
+        }
+        if (matchedRecent) {
+          newer.delta = fixedDelta;
+          out.splice(i + 1, 1);
+          if (i > 0) i--;
+          continue;
+        }
       }
     }
     i++;
@@ -191,192 +204,79 @@ PMD.normalizeLedger = function (raw) {
   base.lastWorld = raw.lastWorld ? String(raw.lastWorld) : '';
   base.initialBalance = (typeof raw.initialBalance === 'number' && isFinite(raw.initialBalance)) ? Math.round(raw.initialBalance) : null;
   base.initializedAt = Number(raw.initializedAt) || 0;
+  base.recovered20270101 = Boolean(raw.recovered20270101);
+  base.deletedIds = Array.isArray(raw.deletedIds) ? raw.deletedIds.slice(-250) : [];
   base.knownWorlds = Array.isArray(raw.knownWorlds) ? raw.knownWorlds.slice() : [];
 
   var curWorld = PMD.getCurrentWorld();
   if (curWorld && base.knownWorlds.indexOf(curWorld) === -1) base.knownWorlds.push(curWorld);
 
-  if (Array.isArray(raw.transactions)) {
-    var seen = new Set();
-    var clean = [];
-    for (var i = 0; i < raw.transactions.length; i++) {
-      var tx = raw.transactions[i];
-      if (!tx || typeof tx !== 'object' || !tx.id || seen.has(tx.id)) continue;
-      var delta = Math.round(Number(tx.delta) || 0);
-      if (delta === 0) continue;
-      seen.add(tx.id);
-      var w = tx.world ? String(tx.world).toLowerCase() : curWorld;
-      var rawCat = PMD.CATEGORY_MAP[tx.category] ? tx.category : 'other';
-      var rawDetail = tx.detail ? String(tx.detail) : '';
-      var rawMethod = tx.method ? String(tx.method) : '';
-      var catLocked = Boolean(tx.catLocked);
-      var upgraded = PMD.reclassifyLegacyTx(rawCat, rawDetail, rawMethod, delta, catLocked);
-      var item = {
-        id: String(tx.id),
-        ts: Number(tx.ts) || Date.now(),
-        world: w,
-        delta: delta,
-        balanceAfter: (typeof tx.balanceAfter === 'number' && isFinite(tx.balanceAfter)) ? Math.round(tx.balanceAfter) : null,
-        category: PMD.CATEGORY_MAP[upgraded.category] ? upgraded.category : 'other',
-        detail: upgraded.detail,
-        method: rawMethod,
-        note: tx.note ? String(tx.note) : ''
-      };
-      if (catLocked) item.catLocked = true;
-      clean.push(item);
-      if (w && w !== 'mobil' && base.knownWorlds.indexOf(w) === -1) base.knownWorlds.push(w);
+  var delSet = new Set(base.deletedIds);
+  var inputTxs = Array.isArray(raw.transactions) ? raw.transactions.slice() : [];
+
+  if (PMD.getMarketCode() === 'cz') {
+    var hasCorrupt995 = inputTxs.some(function (t) {
+      return t && (t.id === 'mobil_1798828797462_-995_r8ssw' || (t.category === 'external' && Number(t.delta) === -995 && Number(t.balanceAfter) === 59989 && Number(t.ts) >= 1798828700000 && Number(t.ts) <= 1798829600000));
+    });
+    if (hasCorrupt995 || (!base.recovered20270101 && inputTxs.some(function (t) { return t && t.id === 'cz7_1798783747164_45_zaw2c'; }))) {
+      inputTxs = inputTxs.filter(function (t) {
+        if (!t) return false;
+        if (t.id === 'mobil_1798828797462_-995_r8ssw') return false;
+        if (t.category === 'external' && Number(t.delta) === -995 && Number(t.balanceAfter) === 59989 && Number(t.ts) >= 1798828700000 && Number(t.ts) <= 1798829600000) return false;
+        return true;
+      });
+      for (var rIdx = 0; rIdx < PMD.RECOVERED_20270101_TXS.length; rIdx++) {
+        var rTx = PMD.RECOVERED_20270101_TXS[rIdx];
+        if (!delSet.has(rTx.id)) inputTxs.push(rTx);
+      }
+      if (base.lastUpdatedTs < 1798828668844 || (base.lastUpdatedTs <= 1798828800000 && base.lastBalance === 59989)) {
+        base.lastBalance = 59989;
+        base.lastUpdatedTs = Math.max(base.lastUpdatedTs, 1798828800001);
+        base.lastWorld = 'cz8';
+      }
+      base.recovered20270101 = true;
     }
-    clean.sort(function (a, b) { return b.ts - a.ts; });
-    clean = PMD.collapsePhantomBounces(clean);
-    if (clean.length > PMD.MAX_TRANSACTIONS) clean.length = PMD.MAX_TRANSACTIONS;
-    base.transactions = clean;
+  }
+
+  var seen = new Set();
+  var clean = [];
+  for (var i = 0; i < inputTxs.length; i++) {
+    var tx = inputTxs[i];
+    if (!tx || typeof tx !== 'object' || !tx.id || seen.has(tx.id) || delSet.has(tx.id)) continue;
+    var delta = Math.round(Number(tx.delta) || 0);
+    if (delta === 0) continue;
+    seen.add(tx.id);
+    var w = tx.world ? String(tx.world).toLowerCase() : curWorld;
+    var rawCat = PMD.CATEGORY_MAP[tx.category] ? tx.category : 'other';
+    var rawDetail = tx.detail ? String(tx.detail) : '';
+    var rawMethod = tx.method ? String(tx.method) : '';
+    var catLocked = Boolean(tx.catLocked);
+    var upgraded = PMD.reclassifyLegacyTx(rawCat, rawDetail, rawMethod, delta, catLocked);
+    var item = {
+      id: String(tx.id),
+      ts: Number(tx.ts) || Date.now(),
+      world: w,
+      delta: delta,
+      balanceAfter: (typeof tx.balanceAfter === 'number' && isFinite(tx.balanceAfter)) ? Math.round(tx.balanceAfter) : null,
+      category: PMD.CATEGORY_MAP[upgraded.category] ? upgraded.category : 'other',
+      detail: upgraded.detail,
+      method: rawMethod,
+      note: tx.note ? String(tx.note) : ''
+    };
+    if (catLocked) item.catLocked = true;
+    clean.push(item);
+    if (w && w !== 'mobil' && base.knownWorlds.indexOf(w) === -1) base.knownWorlds.push(w);
+  }
+  clean.sort(function (a, b) { return b.ts - a.ts; });
+  clean = PMD.collapsePhantomBounces(clean);
+  if (clean.length > PMD.MAX_TRANSACTIONS) clean.length = PMD.MAX_TRANSACTIONS;
+  base.transactions = clean;
+  if (clean.length > 0 && typeof clean[0].balanceAfter === 'number' && clean[0].ts > base.lastUpdatedTs) {
+    base.lastBalance = clean[0].balanceAfter;
+    base.lastUpdatedTs = clean[0].ts;
+    if (clean[0].world && clean[0].world !== 'mobil') base.lastWorld = clean[0].world;
   }
 
   base.knownWorlds.sort();
   return base;
 };
-
-PMD.setupBridgeListener = function () {
-  window.addEventListener('message', function (event) {
-    if (event.source !== window || !event.data || event.data.type !== PMD.BRIDGE_MSG_TYPE) return;
-    if (event.data.direction !== 'to-page') return;
-
-    var msg = event.data;
-    if (msg.action === 'response' && msg.reqId) {
-      var pending = PMD.pendingRequests.get(msg.reqId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        PMD.pendingRequests.delete(msg.reqId);
-        PMD.bridgeActive = true;
-        pending.resolve({ ok: !!msg.ok, value: msg.value });
-      }
-    } else if (msg.action === 'changed' && msg.key === PMD.getStorageKey()) {
-      PMD.bridgeActive = true;
-      if (msg.newValue && typeof msg.newValue === 'object') {
-        PMD.ledger = PMD.normalizeLedger(msg.newValue);
-        if (typeof PMD.updateHudCounter === 'function') PMD.updateHudCounter();
-        if (typeof PMD.refreshBoxIfOpen === 'function') PMD.refreshBoxIfOpen();
-      }
-    }
-  });
-};
-
-PMD.bridgeRequest = function (action, key, value) {
-  return new Promise(function (resolve) {
-    var reqId = 'pmd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9);
-    var timer = setTimeout(function () {
-      PMD.pendingRequests.delete(reqId);
-      resolve({ ok: false, timeout: true });
-    }, 1200);
-
-    PMD.pendingRequests.set(reqId, { resolve: resolve, timer: timer });
-    window.postMessage({
-      type: PMD.BRIDGE_MSG_TYPE,
-      direction: 'to-ext',
-      action: action,
-      reqId: reqId,
-      key: key,
-      value: value
-    }, '*');
-  });
-};
-
-PMD.storageGet = async function (key) {
-  var res = await PMD.bridgeRequest('get', key);
-  if (res && res.ok) {
-    if (res.value !== null && res.value !== undefined) return res.value;
-    var localRaw = localStorage.getItem(key);
-    if (localRaw) {
-      try {
-        var parsedLocal = JSON.parse(localRaw);
-        await PMD.bridgeRequest('set', key, parsedLocal);
-        return parsedLocal;
-      } catch (e) { /* ignore */ }
-    }
-    return null;
-  }
-  var fallback = localStorage.getItem(key);
-  if (!fallback) return null;
-  try { return JSON.parse(fallback); } catch (e2) { return null; }
-};
-
-PMD.storageSet = async function (key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ }
-  var res = await PMD.bridgeRequest('set', key, value);
-  return !!(res && res.ok);
-};
-
-PMD.saveUiPrefs = function () {
-  try {
-    localStorage.setItem(PMD.getUiPrefsKey(), JSON.stringify({
-      period: PMD.uiState.period,
-      includeExternal: PMD.uiState.includeExternal,
-      includePurchases: PMD.uiState.includePurchases
-    }));
-  } catch (e) { /* ignore */ }
-};
-
-PMD.loadUiPrefs = function () {
-  try {
-    var raw = localStorage.getItem(PMD.getUiPrefsKey());
-    if (!raw) return;
-    var parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      if (parsed.period && parsed.period !== 'custom') PMD.uiState.period = parsed.period;
-      if (typeof parsed.includeExternal === 'boolean') PMD.uiState.includeExternal = parsed.includeExternal;
-      if (typeof parsed.includePurchases === 'boolean') PMD.uiState.includePurchases = parsed.includePurchases;
-    }
-  } catch (e) { /* ignore */ }
-};
-
-PMD.initStorage = async function () {
-  PMD.loadUiPrefs();
-  var raw = await PMD.storageGet(PMD.getStorageKey());
-  PMD.ledger = PMD.normalizeLedger(raw);
-  var curWorld = PMD.getCurrentWorld();
-  var rawCount = (raw && Array.isArray(raw.transactions)) ? raw.transactions.length : 0;
-  var needsSave = Boolean(raw && raw.version !== 2) ||
-    Boolean(raw && rawCount !== PMD.ledger.transactions.length) ||
-    Boolean(curWorld && (!raw || !Array.isArray(raw.knownWorlds) || raw.knownWorlds.indexOf(curWorld) === -1));
-  if (needsSave) {
-    await PMD.storageSet(PMD.getStorageKey(), PMD.ledger);
-  }
-  PMD.isReady = true;
-  if (typeof PMD.updateHudCounter === 'function') PMD.updateHudCounter();
-  if (typeof PMD.refreshBoxIfOpen === 'function') PMD.refreshBoxIfOpen();
-};
-
-PMD.mutateLedger = function (mutatorFn) {
-  PMD.writeChain = PMD.writeChain.then(async function () {
-    var key = PMD.getStorageKey();
-    var freshRaw = await PMD.storageGet(key);
-    var fresh = PMD.normalizeLedger(freshRaw || PMD.ledger);
-
-    if (PMD.ledger && Array.isArray(PMD.ledger.transactions) && PMD.ledger.transactions.length > 0) {
-      var existingIds = new Set(fresh.transactions.map(function (t) { return t.id; }));
-      for (var i = 0; i < PMD.ledger.transactions.length; i++) {
-        var memTx = PMD.ledger.transactions[i];
-        if (memTx && memTx.id && !existingIds.has(memTx.id)) {
-          fresh.transactions.push(memTx);
-          existingIds.add(memTx.id);
-        }
-      }
-    }
-
-    var changed = mutatorFn(fresh);
-    if (changed !== false) {
-      fresh = PMD.normalizeLedger(fresh);
-      PMD.ledger = fresh;
-      await PMD.storageSet(key, fresh);
-      if (typeof PMD.updateHudCounter === 'function') PMD.updateHudCounter();
-      if (typeof PMD.refreshBoxIfOpen === 'function') PMD.refreshBoxIfOpen();
-    } else {
-      PMD.ledger = fresh;
-    }
-  }).catch(function (err) {
-    console.error('[PM Diamanty] Chyba zápisu do úložiště:', err);
-  });
-  return PMD.writeChain;
-};
-
-PMD.setupBridgeListener();

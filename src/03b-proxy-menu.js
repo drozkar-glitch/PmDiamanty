@@ -96,6 +96,7 @@ PMD.commitActiveBatch = function (newBalance, packets, prePassiveSnapshot) {
 };
 
 PMD.schedulePassiveCheck = function (newBalance, packets) {
+  if (PMD.loadedFromFallbackOnly) return;
   var detectedTs = Date.now(), curWorld = PMD.getCurrentWorld();
   var hasStartup = Array.isArray(packets) && packets.some(function (p) { return p && p.requestClass === 'StartupService'; });
   if (PMD.pendingPassive && PMD.pendingPassive.timer) clearTimeout(PMD.pendingPassive.timer);
@@ -178,7 +179,7 @@ PMD.enqueuePacket = function (data, postData) {
 };
 
 PMD.syncInitialHammerStock = function () {
-  if (PMD.initialStockChecked) return;
+  if (PMD.initialStockChecked || PMD.loadedFromFallbackOnly) return;
   var cur = PMD.readHammerPremium();
   if (cur === null) return;
   PMD.initialStockChecked = true;

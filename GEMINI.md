@@ -15,16 +15,19 @@ Samostatný rozšiřující modul pro doplněk **Forge Hammer** ve hře **Forge 
 
 ## Architektura modulů (`src/*.js`)
 1. `bundle.json` — Konfigurace spojování do `pm-diamanty.js` s IIFE obálkou a pojistkou `__PM_DIAMANTY_LOADED__`.
-2. `src/01-state-bridge.js` — Datový model pokladny, `postMessage` most na `chrome.storage.local`, kategorie vč. `Velkolepé budovy (VB bonusy)` (`gb`) a `Nákup za peníze` (`purchase`) a zpětné dočištění starých záznamů z `Ostatní`.
-3. `src/01b-stats-filters.js` — Časová období, filtry světů (`⭐ Hlavní svět CZ8` / `🌾 Farma`), filtr konkrétní akce (`actionFilter`) a výpočet souhrnů (`byCategory`, `byAction`, `byWorld`).
-4. `src/02-styles-icon.js` — Vektorová 3D ikona diamantu (data URI bez textu) a CSS styly pro postranní panel, nastavení i okno `FH.HTML.Box`.
-5. `src/03a1-noise-buildings.js` — Filtr šumových a čtecích `get*` paketů FoE, sledování kontextu a přesné čtení českých názvů budov při sběru města z `FH.Main.CityEntities` + `postData[0].requestData`.
-6. `src/03a2-classifier.js` — Klasifikátor paketů FoE (`RewardService.collectReward` / `collectRewardSet`, Výzva Rivala a úkoly z `FH.Main.Quests`, `GuildRaids*`, `PVPArenaService`, `ResourceShopService`, kontrola `PlayerMain` u `ResourceService.getPlayerResourceBag` a množství `N×` u `ItemStoreService.purchaseSlot`).
-7. `src/03b-proxy-menu.js` — Globální záchyt všech JSON paketů přes `FH.proxy.addHandler('all', 'all', ...)` + `addWsHandler('all', 'all', ...)`, napojení na `ResourcesUpdated` a registrace tlačítka `pmDiamonds` do `FH.menu`.
-8. `src/04a-box-tables.js` — HTML tabulky pro 4 záložky (`📜 Historie`, `🔍 Podle akce`, `📊 Podle kategorií`, `🌍 Podle světů`) a export/import CSV + JSON.
-9. `src/04b-box-ui.js` — Okno `PmDiamondsBox` přes `FH.HTML.Box`, KPI karty, filtry a obsluha událostí.
+2. `src/01-state-bridge.js` — Datový model pokladny, kategorie vč. `Velkolepé budovy (VB bonusy)` (`gb`) a `Nákup za peníze` (`purchase`), čištění pasivních odskoků a zpětné dočištění starých záznamů z `Ostatní`.
+3. `src/01a-storage-sync.js` — Bezpečný `postMessage` most na `chrome.storage.local` (6s timeout + retry, ochrana proti přepsání společné pokladny starým `window.localStorage` vedlejší domény světa a sledování ručně smazaných `deletedIds`).
+4. `src/01b-stats-filters.js` — Časová období, filtry světů (`⭐ Hlavní svět CZ8` / `🌾 Farma`), filtr konkrétní akce (`actionFilter`) a výpočet souhrnů (`byCategory`, `byAction`, `byWorld`).
+5. `src/02-styles-icon.js` — Vektorová 3D ikona diamantu (data URI bez textu) a CSS styly pro postranní panel, nastavení i okno `FH.HTML.Box`.
+6. `src/03a1-noise-buildings.js` — Filtr šumových a čtecích `get*` paketů FoE, sledování kontextu a přesné čtení českých názvů budov při sběru města z `FH.Main.CityEntities` + `postData[0].requestData`.
+7. `src/03a2-classifier.js` — Klasifikátor paketů FoE (`RewardService.collectReward` / `collectRewardSet`, Výzva Rivala a úkoly z `FH.Main.Quests`, `GuildRaids*`, `PVPArenaService`, `ResourceShopService`, kontrola `PlayerMain` u `ResourceService.getPlayerResourceBag` a množství `N×` u `ItemStoreService.purchaseSlot`).
+8. `src/03b-proxy-menu.js` — Globální záchyt všech JSON paketů přes `FH.proxy.addHandler('all', 'all', ...)` + `addWsHandler('all', 'all', ...)`, napojení na `ResourcesUpdated` a registrace tlačítka `pmDiamonds` do `FH.menu`.
+9. `src/04a-box-tables.js` — HTML tabulky pro 4 záložky (`📜 Historie`, `🔍 Podle akce`, `📊 Podle kategorií`, `🌍 Podle světů`) a export/import CSV + JSON.
+10. `src/04b-box-ui.js` — Okno `PmDiamondsBox` přes `FH.HTML.Box`, KPI karty, filtry a obsluha událostí.
 
 ## Poslední hotové změny
+- **v1.1.4 (2027-01-01):**
+  - Odstraněno riziko přepsání společné pokladny `chrome.storage.local` starým `window.localStorage` z vedlejšího světa (`src/01a-storage-sync.js`, `src/03b-proxy-menu.js`): timeout `bridgeRequest` prodloužen z `1,2 s` na `6 s` s automatickým opakováním při načítání hry, při výpadku mostu (`loadedFromFallbackOnly`) je zakázán zápis fallbacku do `chrome.storage.local` i generování falešného rozdílového `MOBIL` záznamu, přidána podpora `deletedIds` pro trvalé ruční mazání napříč otevřenými záložkami, kompenzace pasivního odskoku v `collapsePhantomBounces` omezena přísně na `<= 45 s` (nikdy nemění `delta` samostatného herního nákupu) a doplněna jednorázová obnova 8 přepsaných záznamů z `1. 1. 2027` (vč. `-1 190` *Herní událost: Nákup 100× Dřevěné zvonky*).
 - **v1.1.3 (2027-01-01):**
   - Univerzální odfiltrování všech čtecích `get*` metod a pasivních WebSocket událostí (`PMD.isReadOnlyCall` + čtení skutečné klientské akce přímo z `postData` v `03a1-noise-buildings.js` a `03a2-classifier.js`): čtecí pakety na pozadí (`QuestService.getQuestCategoryTimes`, `GuildBattlegroundService.getProvinces`, `FriendsTavernService.getSittingPlayersCount`, `BlueprintService.newContributionRewards`, `MessageService` aj.) již nikdy nepřebijí název skutečné akce a samy o sobě nikdy nevytvoří falešný herní výdej/příjem.
   - Rozšíření ochrany proti opožděným mezisvětovým ozvěnám cache otevřených záložek na `6 h` (včetně mezistavu `txBefore - 5` při hromadném sběru `CityProductionService.pickupAll` v `isStalePassiveEcho`, `03b-proxy-menu.js`) a automatické odstranění nulových falešných dvojic `+50 / -50` z čtecích metod v `collapsePhantomBounces` (`01-state-bridge.js`).
