@@ -6,6 +6,7 @@
 	if (globalThis.__PM_DIAMANTY_LOADED__) return;
 	globalThis.__PM_DIAMANTY_LOADED__ = true;
 
+
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.VERSION = '1.1.3';
@@ -386,6 +387,7 @@ PMD.mutateLedger = function (mutatorFn) {
 
 PMD.setupBridgeListener();
 
+
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.makeTxId = function (world, ts, delta) {
@@ -551,6 +553,7 @@ PMD.computeSummary = function (txList) {
     byWorld: Object.values(byWorld).sort(function (a, b) { return b.net - a.net; })
   };
 };
+
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
@@ -970,6 +973,7 @@ PMD.injectStyles = function () {
   (document.head || document.documentElement).appendChild(styleEl);
 };
 
+
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.activeContext = { type: null, ts: 0 };
@@ -1182,6 +1186,7 @@ PMD.describeCityPickup = function (pkt, delta) {
   if (allNames.length >= 1 && allNames.length <= 2) return { category: 'city', detail: 'Sběr produkce: ' + allNames.join(', ') };
   return { category: 'city', detail: 'Sběr produkce ve městě' };
 };
+
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
@@ -1605,6 +1610,7 @@ PMD.classifyBatch = function (packets, delta) {
   return { isPassive: false, category: 'other', detail: (delta > 0 ? 'Příjem: ' : 'Výdej: ') + mTag, method: mTag };
 };
 
+
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.packetQueue = [];
@@ -1886,6 +1892,7 @@ PMD.boot = function () {
 
 PMD.boot();
 
+
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.rowLimit = 300;
@@ -2068,6 +2075,7 @@ PMD.importJsonFile = function (file) {
   };
   reader.readAsText(file, 'UTF-8');
 };
+
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
