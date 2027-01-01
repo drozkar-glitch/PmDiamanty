@@ -6,10 +6,9 @@
 	if (globalThis.__PM_DIAMANTY_LOADED__) return;
 	globalThis.__PM_DIAMANTY_LOADED__ = true;
 
-
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.1.2';
+PMD.VERSION = '1.1.3';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 
@@ -95,11 +94,20 @@ PMD.getUiPrefsKey = function () {
   return 'PmDiamanty_UiPrefs_' + PMD.getMarketCode();
 };
 
+PMD.isReadOnlyRecordedMethod = function (method) {
+  var m = String(method || '');
+  if (!m || m === 'ResourceService.sync' || m === 'StartupService.sync' || m === 'StartupService.getData') return true;
+  return /\.(get($|[A-Z_])|newContributionRewards$|newEvent$|newMessage$|updateEntity$|updateItem$|updateOpponents$|updateTaskProgress$|updateUnlockConditions$|updateNodeCurrentProgress$|updateState$)/.test(m);
+};
+
 PMD.reclassifyLegacyTx = function (cat, detail, method, delta, catLocked) {
   if (catLocked) return { category: cat, detail: detail };
   var m = String(method || ''), d = String(detail || '');
   if ((cat === 'city' || cat === 'combat') && /Hrad Himedži|Vesmírný transportér|Semenná banka|Létající ostrov/i.test(d)) {
     return { category: 'gb', detail: d.indexOf('VB:') === 0 ? d : ('VB: ' + d.replace(/^Sběr produkce:\s*/i, '')) };
+  }
+  if (delta < 0 && /^QuestService\.get/i.test(m) && /^Úkol:/i.test(d)) {
+    return { category: 'other', detail: 'Neznámý výdej (původní akce přebita čtecím paketem QuestService)' };
   }
   if (cat !== 'other' || !m) return { category: cat, detail: detail };
   var cls = m.split('.')[0] || '', mth = m.split('.')[1] || '';
@@ -125,24 +133,43 @@ PMD.reclassifyLegacyTx = function (cat, detail, method, delta, catLocked) {
 };
 
 PMD.collapsePhantomBounces = function (list) {
-  if (!Array.isArray(list) || list.length < 3) return list;
+  if (!Array.isArray(list) || list.length < 2) return list;
   var out = list.slice();
+  var isPassiveRow = function (tx) {
+    return Boolean(tx && !tx.catLocked && !tx.note && (tx.category === 'external' || PMD.isReadOnlyRecordedMethod(tx.method)));
+  };
   var i = 0;
-  while (i + 2 < out.length) {
-    var newer = out[i], bounce = out[i + 1], older = out[i + 2];
+  while (i + 1 < out.length) {
+    var newer = out[i], bounce = out[i + 1], older = (i + 2 < out.length) ? out[i + 2] : null;
     if (
-      bounce && newer && older &&
-      bounce.category === 'external' && !bounce.catLocked && !bounce.note &&
+      newer && bounce &&
+      isPassiveRow(newer) && isPassiveRow(bounce) &&
+      (newer.delta + bounce.delta) === 0 &&
+      Math.abs(newer.ts - bounce.ts) <= 21600000 &&
+      (!older || typeof older.balanceAfter !== 'number' || typeof newer.balanceAfter !== 'number' || older.balanceAfter === newer.balanceAfter)
+    ) {
+      out.splice(i, 2);
+      if (i > 0) i--;
+      continue;
+    }
+    if (
+      older && bounce && newer &&
+      isPassiveRow(bounce) &&
       newer.category !== 'external' && newer.category !== 'manual' && !newer.catLocked &&
       typeof newer.balanceAfter === 'number' && typeof bounce.balanceAfter === 'number' && typeof older.balanceAfter === 'number' &&
-      Math.abs(newer.ts - bounce.ts) <= 30000 && Math.abs(bounce.ts - older.ts) <= 30000
+      Math.abs(newer.ts - bounce.ts) <= 21600000 && Math.abs(bounce.ts - older.ts) <= 21600000
     ) {
       var matchedEcho = false;
-      for (var m = i + 2; m < out.length && m <= i + 6; m++) {
+      for (var m = i + 2; m < out.length && m <= i + 25; m++) {
         var prev = out[m];
-        if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 60000) break;
+        if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 21600000) break;
         var prevBefore = prev.balanceAfter - prev.delta;
-        if (bounce.balanceAfter === prevBefore || (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)) {
+        var prevMidPickup = (prev.method === 'CityProductionService.pickupAll' && prev.delta > -5) ? (prevBefore - 5) : null;
+        if (
+          bounce.balanceAfter === prevBefore ||
+          (prevMidPickup !== null && bounce.balanceAfter === prevMidPickup) ||
+          (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)
+        ) {
           matchedEcho = true;
           break;
         }
@@ -359,7 +386,6 @@ PMD.mutateLedger = function (mutatorFn) {
 
 PMD.setupBridgeListener();
 
-
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.makeTxId = function (world, ts, delta) {
@@ -525,7 +551,6 @@ PMD.computeSummary = function (txList) {
     byWorld: Object.values(byWorld).sort(function (a, b) { return b.net - a.net; })
   };
 };
-
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
@@ -945,7 +970,6 @@ PMD.injectStyles = function () {
   (document.head || document.documentElement).appendChild(styleEl);
 };
 
-
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.activeContext = { type: null, ts: 0 };
@@ -954,49 +978,26 @@ PMD.PURE_NOISE_SERVICES = {
   ResourceService: 1, TimeService: 1, TimerService: 1, TrackingService: 1,
   LogService: 1, MetadataService: 1, StaticDataService: 1, NoticeIndicatorService: 1,
   PerformanceService: 1, AnnouncementsService: 1, RankingService: 1,
-  ConversationService: 1, ConversationSettingsService: 1, UnlockableFeatureService: 1,
-  EmissaryService: 1, GuildBattlegroundStateService: 1, GuildBattlegroundSignalsService: 1,
+  ConversationService: 1, ConversationSettingsService: 1, MessageService: 1,
+  UnlockableFeatureService: 1, EmissaryService: 1, OtherPlayerService: 1,
+  GuildBattlegroundStateService: 1, GuildBattlegroundSignalsService: 1,
   GuildExpeditionNotificationService: 1, FriendService: 1, LeagueService: 1,
-  ChampionshipService: 1, TradeService: 1
+  ChampionshipService: 1, TradeService: 1, TutorialService: 1
 };
 
-PMD.READONLY_METHODS = {
-  ItemStoreService: /^(getConfigs|getStore|updateUnlockConditions)$/,
-  ItemShopService: /^getShop$/,
-  ItemAuctionService: /^getAuction$/,
-  FriendsTavernService: /^(getOtherTavernStates|getOtherTavern|getConfig)$/,
-  OtherPlayerService: /^(getEventsPaginated|getNeighborList|getFriendsList|getClanMemberList|getSocialList|getAwaitingFriendRequestCount|getCityProtections|getOtherPlayerCityMapEntity|visitPlayer|newEvent)$/,
-  ClanService: /^(getOwnClanData|getTreasury|getTreasuryBag|getTreasuryLogs)$/,
-  GuildBattlegroundService: /^(getBattleground|getLeaderboard|getPlayerLeaderboard|getActions|getAction)$/,
-  GuildBattlegroundBuildingService: /^getBuildings$/,
-  GuildExpeditionService: /^(getOverview|getState|getContributionList|getSection|getUnlockCosts)$/,
-  GuildRaidsService: /^(getState|getMemberActivityOverview)$/,
-  GuildRaidsMapService: /^(getOverview|getNodeExtendedInfo|updateNodeCurrentProgress|updateState)$/,
-  ArmyUnitManagementService: /^getArmyInfo$/,
-  BattlefieldService: /^getArmyPreview$/,
-  PVPArenaService: /^(getOverview|updateOpponents)$/,
-  PvpArenaService: /^(getOverview|updateOpponents)$/,
-  GreatBuildingsService: /^(getConstruction|getConstructionRanking|getContributions|getOtherPlayerOverview)$/,
-  InventoryService: /^(getItems|getItemsByType|getItem|getItemAmount|getGreatBuildings|updateItem)$/,
-  CityMapService: /^(getCityMap|getEntities|showEntityIcons|showAppliedBonus|updateEntity|moveEntities)$/,
-  CityReconstructionService: /^getDraft$/,
-  BonusService: /^(getBonuses|getLimitedBonuses)$/,
-  BoostService: /^getAllBoosts$/,
-  AllyService: /^(getAllies|getAssignedAllies)$/,
-  HiddenRewardService: /^getOverview$/,
-  ChallengeService: /^(getActiveChallenges|getOptions|updateTaskProgress)$/,
-  CastleSystemService: /^getOverview$/,
-  CampaignService: /^getProvinceData$/,
-  OutpostService: /^getAll$/,
-  AdvancementService: /^getAll$/,
-  ResearchService: /^getProgress$/,
-  ResourceShopService: /^getContexts$/,
-  EventPassService: /^getPreview$/,
-  GrandPrizeService: /^getGrandPrizes$/,
-  ChestEventService: /^getOverview$/,
-  IdleGameService: /^getState$/,
-  PopGameService: /^getOverview$/,
-  PresentGameService: /^getOverview$/
+PMD.PASSIVE_NON_DIAMOND_METHODS = {
+  BlueprintService: /^(newContributionRewards)$/,
+  FriendsTavernService: /^(collectTavern|sitDown)$/,
+  GuildBattlegroundService: /^(selectTrial)$/,
+  GuildRaidsMapService: /^(updateNodeCurrentProgress|updateState)$/,
+  PVPArenaService: /^(updateOpponents)$/,
+  PvpArenaService: /^(updateOpponents)$/,
+  GreatBuildingsService: /^(contributeForgePoints)$/,
+  InventoryService: /^(updateItem)$/,
+  ItemStoreService: /^(updateUnlockConditions)$/,
+  CityMapService: /^(reset|showEntityIcons|showAppliedBonus|updateEntity|moveEntities)$/,
+  ChallengeService: /^(updateTaskProgress)$/,
+  QuestService: /^(abortQuest)$/
 };
 
 PMD.DIAMOND_FARM_BUILDINGS = [
@@ -1069,17 +1070,41 @@ PMD.findPostRequest = function (packets, predFn) {
   return null;
 };
 
+PMD.isReadOnlyCall = function (cls, mth) {
+  var c = String(cls || ''), m = String(mth || '');
+  if (!c || PMD.PURE_NOISE_SERVICES[c]) return true;
+  if (/^get($|[A-Z_])/.test(m)) return true;
+  var rx = PMD.PASSIVE_NON_DIAMOND_METHODS[c];
+  return Boolean(rx && rx.test(m));
+};
+
+PMD.extractActiveClientRequests = function (packets) {
+  var out = [], seen = {};
+  for (var i = 0; i < (packets || []).length; i++) {
+    var reqs = PMD.getPostReqList(packets[i]);
+    for (var j = 0; j < reqs.length; j++) {
+      var r = reqs[j];
+      if (!r || typeof r !== 'object' || !r.requestClass) continue;
+      if (r.requestClass === 'StartupService') continue;
+      if (PMD.isReadOnlyCall(r.requestClass, r.requestMethod || '')) continue;
+      var key = r.requestClass + '.' + (r.requestMethod || '') + '#' + (r.requestId !== undefined ? r.requestId : j);
+      if (!seen[key]) {
+        seen[key] = 1;
+        out.push(r);
+      }
+    }
+  }
+  return out;
+};
+
 PMD.isNoisePacket = function (pkt) {
   var cls = pkt.requestClass || '', mth = pkt.requestMethod || '';
   if (PMD.PURE_NOISE_SERVICES[cls]) return true;
-  if (cls === 'QuestService' && mth === 'getUpdates') {
-    var hasAct = PMD.findPostRequest([pkt], function (r) {
-      return r.requestClass === 'QuestService' && /^(advanceQuest|completeQuest|collectReward|finishQuestCondition)$/i.test(r.requestMethod || '');
-    });
-    return !hasAct;
-  }
-  var rx = PMD.READONLY_METHODS[cls];
-  return Boolean(rx && rx.test(mth));
+  if (!PMD.isReadOnlyCall(cls, mth)) return false;
+  var actReq = PMD.findPostRequest([pkt], function (r) {
+    return r.requestClass === cls && !PMD.isReadOnlyCall(r.requestClass, r.requestMethod || '');
+  });
+  return !actReq;
 };
 
 PMD.resolveCityEntityId = function (entityId, cityEntityId) {
@@ -1157,7 +1182,6 @@ PMD.describeCityPickup = function (pkt, delta) {
   if (allNames.length >= 1 && allNames.length <= 2) return { category: 'city', detail: 'Sběr produkce: ' + allNames.join(', ') };
   return { category: 'city', detail: 'Sběr produkce ve městě' };
 };
-
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
@@ -1431,17 +1455,32 @@ PMD.extractPremiumBalance = function (packets) {
 };
 
 PMD.classifyBatch = function (packets, delta) {
-  var meaningful = [], hasStartup = false;
+  var meaningful = [], hasStartup = false, seenClasses = {};
   for (var i = 0; i < packets.length; i++) {
     var p = packets[i];
     if (!p || !p.requestClass) continue;
     if (p.requestClass === 'StartupService') { hasStartup = true; continue; }
     if (PMD.isNoisePacket(p)) continue;
+    var actSameCls = PMD.findPostRequest([p], function (r) {
+      return r.requestClass === p.requestClass && !PMD.isReadOnlyCall(r.requestClass, r.requestMethod || '');
+    });
+    if (actSameCls && PMD.isReadOnlyCall(p.requestClass, p.requestMethod || '')) {
+      p = { requestClass: p.requestClass, requestMethod: actSameCls.requestMethod || p.requestMethod, responseData: p.responseData, postData: p.postData };
+    }
     meaningful.push(p);
+    seenClasses[p.requestClass] = 1;
+  }
+  var clientActs = (typeof PMD.extractActiveClientRequests === 'function') ? PMD.extractActiveClientRequests(packets) : [];
+  for (var cIdx = 0; cIdx < clientActs.length; cIdx++) {
+    var cr = clientActs[cIdx];
+    if (!seenClasses[cr.requestClass]) {
+      meaningful.push({ requestClass: cr.requestClass, requestMethod: cr.requestMethod || '', responseData: {}, postData: [cr] });
+      seenClasses[cr.requestClass] = 1;
+    }
   }
   if (meaningful.length === 0) {
     return {
-      isPassive: true, category: 'external', worldOverride: PMD.bridgeActive ? 'mobil' : PMD.getCurrentWorld(),
+      isPassive: true, hasStartup: hasStartup, category: 'external', worldOverride: PMD.bridgeActive ? 'mobil' : PMD.getCurrentWorld(),
       detail: PMD.bridgeActive ? 'Změna mimo prohlížeč (mobilní aplikace)' : 'Změna mimo toto okno (mobil / jiný svět)',
       method: hasStartup ? 'StartupService.getData' : 'ResourceService.sync'
     };
@@ -1545,11 +1584,16 @@ PMD.classifyBatch = function (packets, delta) {
   if (invPkt) return { isPassive: false, category: 'city', detail: 'Inventář: Otevření truhly / použití předmětu', method: tag(invPkt) };
 
   var shopMap = {
-    ExpansionService: 'Zakoupení rozšíření města', GreatBuildingsService: 'Velkolepá budova (plánek / stavba)',
-    BlueprintService: 'Dokoupení plánku Velkolepé budovy', AntiquesDealerService: 'Starožitník',
-    ItemAuctionService: 'Starožitník (aukce)', FriendsTavernService: 'Krčma přátel (bonus / vylepšení)',
-    ResearchService: 'Výzkum technologií', CityMapService: 'Stavba / rozšíření ve městě',
-    CityReconstructionService: 'Přestavba města', BoostService: 'Nákup / aktivace bonusu',
+    ExpansionService: 'Zakoupení rozšíření města',
+    GreatBuildingsService: 'Velkolepá budova (okamžitá stavba / plánek)',
+    BlueprintService: 'Dokoupení plánku Velkolepé budovy',
+    AntiquesDealerService: delta === -50 ? 'Starožitník: Výměna nabídky (50 dia)' : 'Starožitník',
+    ItemAuctionService: 'Starožitník (aukce)',
+    FriendsTavernService: delta === -50 ? 'Krčma přátel: Aktivace 2. bonusu (50 dia)' : 'Krčma přátel (bonus / vylepšení)',
+    ResearchService: 'Výzkum technologií',
+    CityMapService: delta < 0 ? 'Město: Okamžité dokončení stavby budovy' : 'Stavba / rozšíření ve městě',
+    CityReconstructionService: 'Přestavba města',
+    BoostService: 'Nákup / aktivace bonusu',
     ItemShopService: 'Herní obchod'
   };
   for (var sKey in shopMap) {
@@ -1560,7 +1604,6 @@ PMD.classifyBatch = function (packets, delta) {
   var mTag = tag(meaningful[0]);
   return { isPassive: false, category: 'other', detail: (delta > 0 ? 'Příjem: ' : 'Výdej: ') + mTag, method: mTag };
 };
-
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
@@ -1580,29 +1623,38 @@ PMD.isDuplicateExternal = function (fresh, delta, newBalance, ts) {
   return !!(top && top.category === 'external' && top.delta === delta && top.balanceAfter === newBalance && Math.abs(top.ts - ts) < 15000);
 };
 
-PMD.isStalePassiveEcho = function (fresh, candidateBalance, refTs, curWorld) {
+PMD.isStalePassiveEcho = function (fresh, candidateBalance, refTs, curWorld, hasStartup) {
   if (!fresh || typeof candidateBalance !== 'number') return false;
   var checkTs = refTs || Date.now();
+  var isOtherOpenWorld = Boolean(
+    PMD.bridgeActive && !hasStartup && fresh.lastWorld && fresh.lastWorld !== 'mobil' && fresh.lastWorld !== curWorld
+  );
   if (
-    PMD.bridgeActive &&
+    isOtherOpenWorld &&
     fresh.lastUpdatedTs > 0 &&
-    (checkTs - fresh.lastUpdatedTs) < 20000 &&
-    fresh.lastWorld &&
-    fresh.lastWorld !== 'mobil' &&
-    fresh.lastWorld !== curWorld &&
+    (checkTs - fresh.lastUpdatedTs) < 600000 &&
     typeof document !== 'undefined' &&
     document.hidden
   ) {
     return true;
   }
+  var maxAgeMs = hasStartup ? 45000 : 21600000;
+  var maxScan = hasStartup ? 15 : 60;
   var txs = Array.isArray(fresh.transactions) ? fresh.transactions : [];
-  for (var i = 0; i < txs.length && i < 15; i++) {
+  for (var i = 0; i < txs.length && i < maxScan; i++) {
     var tx = txs[i];
-    if (!tx || Math.abs(checkTs - tx.ts) > 35000) break;
+    if (!tx || Math.abs(checkTs - tx.ts) > maxAgeMs) break;
     if (tx.category === 'external') continue;
     if (typeof tx.balanceAfter === 'number') {
       var txBefore = tx.balanceAfter - tx.delta;
-      if (candidateBalance === tx.balanceAfter || candidateBalance === txBefore) return true;
+      var txMidPickup = (tx.method === 'CityProductionService.pickupAll' && tx.delta > -5) ? (txBefore - 5) : null;
+      if (
+        candidateBalance === tx.balanceAfter ||
+        candidateBalance === txBefore ||
+        (txMidPickup !== null && candidateBalance === txMidPickup)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1621,7 +1673,7 @@ PMD.commitActiveBatch = function (newBalance, packets, prePassiveSnapshot) {
       prePassiveSnapshot &&
       typeof prePassiveSnapshot.balance === 'number' &&
       fresh.lastBalance !== prePassiveSnapshot.balance &&
-      !PMD.isStalePassiveEcho(fresh, prePassiveSnapshot.balance, prePassiveSnapshot.ts, curWorld)
+      !PMD.isStalePassiveEcho(fresh, prePassiveSnapshot.balance, prePassiveSnapshot.ts, curWorld, Boolean(prePassiveSnapshot.hasStartup))
     ) {
       var extDelta = prePassiveSnapshot.balance - fresh.lastBalance;
       if (extDelta !== 0 && !PMD.isDuplicateExternal(fresh, extDelta, prePassiveSnapshot.balance, prePassiveSnapshot.ts)) {
@@ -1649,6 +1701,7 @@ PMD.commitActiveBatch = function (newBalance, packets, prePassiveSnapshot) {
 
 PMD.schedulePassiveCheck = function (newBalance, packets) {
   var detectedTs = Date.now(), curWorld = PMD.getCurrentWorld();
+  var hasStartup = Array.isArray(packets) && packets.some(function (p) { return p && p.requestClass === 'StartupService'; });
   if (PMD.pendingPassive && PMD.pendingPassive.timer) clearTimeout(PMD.pendingPassive.timer);
   var timer = setTimeout(function () {
     PMD.pendingPassive = null;
@@ -1660,7 +1713,7 @@ PMD.schedulePassiveCheck = function (newBalance, packets) {
         return true;
       }
       if (fresh.lastUpdatedTs > detectedTs) return false;
-      if (PMD.isStalePassiveEcho(fresh, newBalance, detectedTs, curWorld)) return false;
+      if (PMD.isStalePassiveEcho(fresh, newBalance, detectedTs, curWorld, hasStartup)) return false;
       var delta = newBalance - fresh.lastBalance;
       if (delta === 0 || PMD.isDuplicateExternal(fresh, delta, newBalance, detectedTs)) { fresh.lastBalance = newBalance; return false; }
       var info = PMD.classifyBatch(packets, delta), txWorld = info.worldOverride || (PMD.bridgeActive ? 'mobil' : curWorld);
@@ -1672,7 +1725,7 @@ PMD.schedulePassiveCheck = function (newBalance, packets) {
       return true;
     });
   }, 650);
-  PMD.pendingPassive = { balance: newBalance, ts: detectedTs, timer: timer };
+  PMD.pendingPassive = { balance: newBalance, ts: detectedTs, hasStartup: hasStartup, timer: timer };
 };
 
 PMD.processBatch = function (packets, hadStockSignal) {
@@ -1693,7 +1746,7 @@ PMD.processBatch = function (packets, hadStockSignal) {
   var prePassive = null;
   if (PMD.pendingPassive) {
     clearTimeout(PMD.pendingPassive.timer);
-    prePassive = { balance: PMD.pendingPassive.balance, ts: PMD.pendingPassive.ts };
+    prePassive = { balance: PMD.pendingPassive.balance, ts: PMD.pendingPassive.ts, hasStartup: Boolean(PMD.pendingPassive.hasStartup) };
     PMD.pendingPassive = null;
   }
   if (newPremium !== PMD.ledger.lastBalance || prePassive) PMD.commitActiveBatch(newPremium, packets || [], prePassive);
@@ -1832,7 +1885,6 @@ PMD.boot = function () {
 };
 
 PMD.boot();
-
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
@@ -2016,7 +2068,6 @@ PMD.importJsonFile = function (file) {
   };
   reader.readAsText(file, 'UTF-8');
 };
-
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 

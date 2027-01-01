@@ -19,29 +19,38 @@ PMD.isDuplicateExternal = function (fresh, delta, newBalance, ts) {
   return !!(top && top.category === 'external' && top.delta === delta && top.balanceAfter === newBalance && Math.abs(top.ts - ts) < 15000);
 };
 
-PMD.isStalePassiveEcho = function (fresh, candidateBalance, refTs, curWorld) {
+PMD.isStalePassiveEcho = function (fresh, candidateBalance, refTs, curWorld, hasStartup) {
   if (!fresh || typeof candidateBalance !== 'number') return false;
   var checkTs = refTs || Date.now();
+  var isOtherOpenWorld = Boolean(
+    PMD.bridgeActive && !hasStartup && fresh.lastWorld && fresh.lastWorld !== 'mobil' && fresh.lastWorld !== curWorld
+  );
   if (
-    PMD.bridgeActive &&
+    isOtherOpenWorld &&
     fresh.lastUpdatedTs > 0 &&
-    (checkTs - fresh.lastUpdatedTs) < 20000 &&
-    fresh.lastWorld &&
-    fresh.lastWorld !== 'mobil' &&
-    fresh.lastWorld !== curWorld &&
+    (checkTs - fresh.lastUpdatedTs) < 600000 &&
     typeof document !== 'undefined' &&
     document.hidden
   ) {
     return true;
   }
+  var maxAgeMs = hasStartup ? 45000 : 21600000;
+  var maxScan = hasStartup ? 15 : 60;
   var txs = Array.isArray(fresh.transactions) ? fresh.transactions : [];
-  for (var i = 0; i < txs.length && i < 15; i++) {
+  for (var i = 0; i < txs.length && i < maxScan; i++) {
     var tx = txs[i];
-    if (!tx || Math.abs(checkTs - tx.ts) > 35000) break;
+    if (!tx || Math.abs(checkTs - tx.ts) > maxAgeMs) break;
     if (tx.category === 'external') continue;
     if (typeof tx.balanceAfter === 'number') {
       var txBefore = tx.balanceAfter - tx.delta;
-      if (candidateBalance === tx.balanceAfter || candidateBalance === txBefore) return true;
+      var txMidPickup = (tx.method === 'CityProductionService.pickupAll' && tx.delta > -5) ? (txBefore - 5) : null;
+      if (
+        candidateBalance === tx.balanceAfter ||
+        candidateBalance === txBefore ||
+        (txMidPickup !== null && candidateBalance === txMidPickup)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -60,7 +69,7 @@ PMD.commitActiveBatch = function (newBalance, packets, prePassiveSnapshot) {
       prePassiveSnapshot &&
       typeof prePassiveSnapshot.balance === 'number' &&
       fresh.lastBalance !== prePassiveSnapshot.balance &&
-      !PMD.isStalePassiveEcho(fresh, prePassiveSnapshot.balance, prePassiveSnapshot.ts, curWorld)
+      !PMD.isStalePassiveEcho(fresh, prePassiveSnapshot.balance, prePassiveSnapshot.ts, curWorld, Boolean(prePassiveSnapshot.hasStartup))
     ) {
       var extDelta = prePassiveSnapshot.balance - fresh.lastBalance;
       if (extDelta !== 0 && !PMD.isDuplicateExternal(fresh, extDelta, prePassiveSnapshot.balance, prePassiveSnapshot.ts)) {
@@ -88,6 +97,7 @@ PMD.commitActiveBatch = function (newBalance, packets, prePassiveSnapshot) {
 
 PMD.schedulePassiveCheck = function (newBalance, packets) {
   var detectedTs = Date.now(), curWorld = PMD.getCurrentWorld();
+  var hasStartup = Array.isArray(packets) && packets.some(function (p) { return p && p.requestClass === 'StartupService'; });
   if (PMD.pendingPassive && PMD.pendingPassive.timer) clearTimeout(PMD.pendingPassive.timer);
   var timer = setTimeout(function () {
     PMD.pendingPassive = null;
@@ -99,7 +109,7 @@ PMD.schedulePassiveCheck = function (newBalance, packets) {
         return true;
       }
       if (fresh.lastUpdatedTs > detectedTs) return false;
-      if (PMD.isStalePassiveEcho(fresh, newBalance, detectedTs, curWorld)) return false;
+      if (PMD.isStalePassiveEcho(fresh, newBalance, detectedTs, curWorld, hasStartup)) return false;
       var delta = newBalance - fresh.lastBalance;
       if (delta === 0 || PMD.isDuplicateExternal(fresh, delta, newBalance, detectedTs)) { fresh.lastBalance = newBalance; return false; }
       var info = PMD.classifyBatch(packets, delta), txWorld = info.worldOverride || (PMD.bridgeActive ? 'mobil' : curWorld);
@@ -111,7 +121,7 @@ PMD.schedulePassiveCheck = function (newBalance, packets) {
       return true;
     });
   }, 650);
-  PMD.pendingPassive = { balance: newBalance, ts: detectedTs, timer: timer };
+  PMD.pendingPassive = { balance: newBalance, ts: detectedTs, hasStartup: hasStartup, timer: timer };
 };
 
 PMD.processBatch = function (packets, hadStockSignal) {
@@ -132,7 +142,7 @@ PMD.processBatch = function (packets, hadStockSignal) {
   var prePassive = null;
   if (PMD.pendingPassive) {
     clearTimeout(PMD.pendingPassive.timer);
-    prePassive = { balance: PMD.pendingPassive.balance, ts: PMD.pendingPassive.ts };
+    prePassive = { balance: PMD.pendingPassive.balance, ts: PMD.pendingPassive.ts, hasStartup: Boolean(PMD.pendingPassive.hasStartup) };
     PMD.pendingPassive = null;
   }
   if (newPremium !== PMD.ledger.lastBalance || prePassive) PMD.commitActiveBatch(newPremium, packets || [], prePassive);

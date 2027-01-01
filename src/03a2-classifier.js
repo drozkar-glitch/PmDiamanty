@@ -273,17 +273,32 @@ PMD.extractPremiumBalance = function (packets) {
 };
 
 PMD.classifyBatch = function (packets, delta) {
-  var meaningful = [], hasStartup = false;
+  var meaningful = [], hasStartup = false, seenClasses = {};
   for (var i = 0; i < packets.length; i++) {
     var p = packets[i];
     if (!p || !p.requestClass) continue;
     if (p.requestClass === 'StartupService') { hasStartup = true; continue; }
     if (PMD.isNoisePacket(p)) continue;
+    var actSameCls = PMD.findPostRequest([p], function (r) {
+      return r.requestClass === p.requestClass && !PMD.isReadOnlyCall(r.requestClass, r.requestMethod || '');
+    });
+    if (actSameCls && PMD.isReadOnlyCall(p.requestClass, p.requestMethod || '')) {
+      p = { requestClass: p.requestClass, requestMethod: actSameCls.requestMethod || p.requestMethod, responseData: p.responseData, postData: p.postData };
+    }
     meaningful.push(p);
+    seenClasses[p.requestClass] = 1;
+  }
+  var clientActs = (typeof PMD.extractActiveClientRequests === 'function') ? PMD.extractActiveClientRequests(packets) : [];
+  for (var cIdx = 0; cIdx < clientActs.length; cIdx++) {
+    var cr = clientActs[cIdx];
+    if (!seenClasses[cr.requestClass]) {
+      meaningful.push({ requestClass: cr.requestClass, requestMethod: cr.requestMethod || '', responseData: {}, postData: [cr] });
+      seenClasses[cr.requestClass] = 1;
+    }
   }
   if (meaningful.length === 0) {
     return {
-      isPassive: true, category: 'external', worldOverride: PMD.bridgeActive ? 'mobil' : PMD.getCurrentWorld(),
+      isPassive: true, hasStartup: hasStartup, category: 'external', worldOverride: PMD.bridgeActive ? 'mobil' : PMD.getCurrentWorld(),
       detail: PMD.bridgeActive ? 'Změna mimo prohlížeč (mobilní aplikace)' : 'Změna mimo toto okno (mobil / jiný svět)',
       method: hasStartup ? 'StartupService.getData' : 'ResourceService.sync'
     };
@@ -387,11 +402,16 @@ PMD.classifyBatch = function (packets, delta) {
   if (invPkt) return { isPassive: false, category: 'city', detail: 'Inventář: Otevření truhly / použití předmětu', method: tag(invPkt) };
 
   var shopMap = {
-    ExpansionService: 'Zakoupení rozšíření města', GreatBuildingsService: 'Velkolepá budova (plánek / stavba)',
-    BlueprintService: 'Dokoupení plánku Velkolepé budovy', AntiquesDealerService: 'Starožitník',
-    ItemAuctionService: 'Starožitník (aukce)', FriendsTavernService: 'Krčma přátel (bonus / vylepšení)',
-    ResearchService: 'Výzkum technologií', CityMapService: 'Stavba / rozšíření ve městě',
-    CityReconstructionService: 'Přestavba města', BoostService: 'Nákup / aktivace bonusu',
+    ExpansionService: 'Zakoupení rozšíření města',
+    GreatBuildingsService: 'Velkolepá budova (okamžitá stavba / plánek)',
+    BlueprintService: 'Dokoupení plánku Velkolepé budovy',
+    AntiquesDealerService: delta === -50 ? 'Starožitník: Výměna nabídky (50 dia)' : 'Starožitník',
+    ItemAuctionService: 'Starožitník (aukce)',
+    FriendsTavernService: delta === -50 ? 'Krčma přátel: Aktivace 2. bonusu (50 dia)' : 'Krčma přátel (bonus / vylepšení)',
+    ResearchService: 'Výzkum technologií',
+    CityMapService: delta < 0 ? 'Město: Okamžité dokončení stavby budovy' : 'Stavba / rozšíření ve městě',
+    CityReconstructionService: 'Přestavba města',
+    BoostService: 'Nákup / aktivace bonusu',
     ItemShopService: 'Herní obchod'
   };
   for (var sKey in shopMap) {

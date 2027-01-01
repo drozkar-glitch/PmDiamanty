@@ -3,7 +3,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.1.2';
+PMD.VERSION = '1.1.3';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 
@@ -89,11 +89,20 @@ PMD.getUiPrefsKey = function () {
   return 'PmDiamanty_UiPrefs_' + PMD.getMarketCode();
 };
 
+PMD.isReadOnlyRecordedMethod = function (method) {
+  var m = String(method || '');
+  if (!m || m === 'ResourceService.sync' || m === 'StartupService.sync' || m === 'StartupService.getData') return true;
+  return /\.(get($|[A-Z_])|newContributionRewards$|newEvent$|newMessage$|updateEntity$|updateItem$|updateOpponents$|updateTaskProgress$|updateUnlockConditions$|updateNodeCurrentProgress$|updateState$)/.test(m);
+};
+
 PMD.reclassifyLegacyTx = function (cat, detail, method, delta, catLocked) {
   if (catLocked) return { category: cat, detail: detail };
   var m = String(method || ''), d = String(detail || '');
   if ((cat === 'city' || cat === 'combat') && /Hrad Himedži|Vesmírný transportér|Semenná banka|Létající ostrov/i.test(d)) {
     return { category: 'gb', detail: d.indexOf('VB:') === 0 ? d : ('VB: ' + d.replace(/^Sběr produkce:\s*/i, '')) };
+  }
+  if (delta < 0 && /^QuestService\.get/i.test(m) && /^Úkol:/i.test(d)) {
+    return { category: 'other', detail: 'Neznámý výdej (původní akce přebita čtecím paketem QuestService)' };
   }
   if (cat !== 'other' || !m) return { category: cat, detail: detail };
   var cls = m.split('.')[0] || '', mth = m.split('.')[1] || '';
@@ -119,24 +128,43 @@ PMD.reclassifyLegacyTx = function (cat, detail, method, delta, catLocked) {
 };
 
 PMD.collapsePhantomBounces = function (list) {
-  if (!Array.isArray(list) || list.length < 3) return list;
+  if (!Array.isArray(list) || list.length < 2) return list;
   var out = list.slice();
+  var isPassiveRow = function (tx) {
+    return Boolean(tx && !tx.catLocked && !tx.note && (tx.category === 'external' || PMD.isReadOnlyRecordedMethod(tx.method)));
+  };
   var i = 0;
-  while (i + 2 < out.length) {
-    var newer = out[i], bounce = out[i + 1], older = out[i + 2];
+  while (i + 1 < out.length) {
+    var newer = out[i], bounce = out[i + 1], older = (i + 2 < out.length) ? out[i + 2] : null;
     if (
-      bounce && newer && older &&
-      bounce.category === 'external' && !bounce.catLocked && !bounce.note &&
+      newer && bounce &&
+      isPassiveRow(newer) && isPassiveRow(bounce) &&
+      (newer.delta + bounce.delta) === 0 &&
+      Math.abs(newer.ts - bounce.ts) <= 21600000 &&
+      (!older || typeof older.balanceAfter !== 'number' || typeof newer.balanceAfter !== 'number' || older.balanceAfter === newer.balanceAfter)
+    ) {
+      out.splice(i, 2);
+      if (i > 0) i--;
+      continue;
+    }
+    if (
+      older && bounce && newer &&
+      isPassiveRow(bounce) &&
       newer.category !== 'external' && newer.category !== 'manual' && !newer.catLocked &&
       typeof newer.balanceAfter === 'number' && typeof bounce.balanceAfter === 'number' && typeof older.balanceAfter === 'number' &&
-      Math.abs(newer.ts - bounce.ts) <= 30000 && Math.abs(bounce.ts - older.ts) <= 30000
+      Math.abs(newer.ts - bounce.ts) <= 21600000 && Math.abs(bounce.ts - older.ts) <= 21600000
     ) {
       var matchedEcho = false;
-      for (var m = i + 2; m < out.length && m <= i + 6; m++) {
+      for (var m = i + 2; m < out.length && m <= i + 25; m++) {
         var prev = out[m];
-        if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 60000) break;
+        if (!prev || typeof prev.balanceAfter !== 'number' || Math.abs(bounce.ts - prev.ts) > 21600000) break;
         var prevBefore = prev.balanceAfter - prev.delta;
-        if (bounce.balanceAfter === prevBefore || (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)) {
+        var prevMidPickup = (prev.method === 'CityProductionService.pickupAll' && prev.delta > -5) ? (prevBefore - 5) : null;
+        if (
+          bounce.balanceAfter === prevBefore ||
+          (prevMidPickup !== null && bounce.balanceAfter === prevMidPickup) ||
+          (m > i + 2 && bounce.balanceAfter === prev.balanceAfter)
+        ) {
           matchedEcho = true;
           break;
         }

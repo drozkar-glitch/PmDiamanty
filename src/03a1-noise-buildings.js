@@ -9,49 +9,26 @@ PMD.PURE_NOISE_SERVICES = {
   ResourceService: 1, TimeService: 1, TimerService: 1, TrackingService: 1,
   LogService: 1, MetadataService: 1, StaticDataService: 1, NoticeIndicatorService: 1,
   PerformanceService: 1, AnnouncementsService: 1, RankingService: 1,
-  ConversationService: 1, ConversationSettingsService: 1, UnlockableFeatureService: 1,
-  EmissaryService: 1, GuildBattlegroundStateService: 1, GuildBattlegroundSignalsService: 1,
+  ConversationService: 1, ConversationSettingsService: 1, MessageService: 1,
+  UnlockableFeatureService: 1, EmissaryService: 1, OtherPlayerService: 1,
+  GuildBattlegroundStateService: 1, GuildBattlegroundSignalsService: 1,
   GuildExpeditionNotificationService: 1, FriendService: 1, LeagueService: 1,
-  ChampionshipService: 1, TradeService: 1
+  ChampionshipService: 1, TradeService: 1, TutorialService: 1
 };
 
-PMD.READONLY_METHODS = {
-  ItemStoreService: /^(getConfigs|getStore|updateUnlockConditions)$/,
-  ItemShopService: /^getShop$/,
-  ItemAuctionService: /^getAuction$/,
-  FriendsTavernService: /^(getOtherTavernStates|getOtherTavern|getConfig)$/,
-  OtherPlayerService: /^(getEventsPaginated|getNeighborList|getFriendsList|getClanMemberList|getSocialList|getAwaitingFriendRequestCount|getCityProtections|getOtherPlayerCityMapEntity|visitPlayer|newEvent)$/,
-  ClanService: /^(getOwnClanData|getTreasury|getTreasuryBag|getTreasuryLogs)$/,
-  GuildBattlegroundService: /^(getBattleground|getLeaderboard|getPlayerLeaderboard|getActions|getAction)$/,
-  GuildBattlegroundBuildingService: /^getBuildings$/,
-  GuildExpeditionService: /^(getOverview|getState|getContributionList|getSection|getUnlockCosts)$/,
-  GuildRaidsService: /^(getState|getMemberActivityOverview)$/,
-  GuildRaidsMapService: /^(getOverview|getNodeExtendedInfo|updateNodeCurrentProgress|updateState)$/,
-  ArmyUnitManagementService: /^getArmyInfo$/,
-  BattlefieldService: /^getArmyPreview$/,
-  PVPArenaService: /^(getOverview|updateOpponents)$/,
-  PvpArenaService: /^(getOverview|updateOpponents)$/,
-  GreatBuildingsService: /^(getConstruction|getConstructionRanking|getContributions|getOtherPlayerOverview)$/,
-  InventoryService: /^(getItems|getItemsByType|getItem|getItemAmount|getGreatBuildings|updateItem)$/,
-  CityMapService: /^(getCityMap|getEntities|showEntityIcons|showAppliedBonus|updateEntity|moveEntities)$/,
-  CityReconstructionService: /^getDraft$/,
-  BonusService: /^(getBonuses|getLimitedBonuses)$/,
-  BoostService: /^getAllBoosts$/,
-  AllyService: /^(getAllies|getAssignedAllies)$/,
-  HiddenRewardService: /^getOverview$/,
-  ChallengeService: /^(getActiveChallenges|getOptions|updateTaskProgress)$/,
-  CastleSystemService: /^getOverview$/,
-  CampaignService: /^getProvinceData$/,
-  OutpostService: /^getAll$/,
-  AdvancementService: /^getAll$/,
-  ResearchService: /^getProgress$/,
-  ResourceShopService: /^getContexts$/,
-  EventPassService: /^getPreview$/,
-  GrandPrizeService: /^getGrandPrizes$/,
-  ChestEventService: /^getOverview$/,
-  IdleGameService: /^getState$/,
-  PopGameService: /^getOverview$/,
-  PresentGameService: /^getOverview$/
+PMD.PASSIVE_NON_DIAMOND_METHODS = {
+  BlueprintService: /^(newContributionRewards)$/,
+  FriendsTavernService: /^(collectTavern|sitDown)$/,
+  GuildBattlegroundService: /^(selectTrial)$/,
+  GuildRaidsMapService: /^(updateNodeCurrentProgress|updateState)$/,
+  PVPArenaService: /^(updateOpponents)$/,
+  PvpArenaService: /^(updateOpponents)$/,
+  GreatBuildingsService: /^(contributeForgePoints)$/,
+  InventoryService: /^(updateItem)$/,
+  ItemStoreService: /^(updateUnlockConditions)$/,
+  CityMapService: /^(reset|showEntityIcons|showAppliedBonus|updateEntity|moveEntities)$/,
+  ChallengeService: /^(updateTaskProgress)$/,
+  QuestService: /^(abortQuest)$/
 };
 
 PMD.DIAMOND_FARM_BUILDINGS = [
@@ -124,17 +101,41 @@ PMD.findPostRequest = function (packets, predFn) {
   return null;
 };
 
+PMD.isReadOnlyCall = function (cls, mth) {
+  var c = String(cls || ''), m = String(mth || '');
+  if (!c || PMD.PURE_NOISE_SERVICES[c]) return true;
+  if (/^get($|[A-Z_])/.test(m)) return true;
+  var rx = PMD.PASSIVE_NON_DIAMOND_METHODS[c];
+  return Boolean(rx && rx.test(m));
+};
+
+PMD.extractActiveClientRequests = function (packets) {
+  var out = [], seen = {};
+  for (var i = 0; i < (packets || []).length; i++) {
+    var reqs = PMD.getPostReqList(packets[i]);
+    for (var j = 0; j < reqs.length; j++) {
+      var r = reqs[j];
+      if (!r || typeof r !== 'object' || !r.requestClass) continue;
+      if (r.requestClass === 'StartupService') continue;
+      if (PMD.isReadOnlyCall(r.requestClass, r.requestMethod || '')) continue;
+      var key = r.requestClass + '.' + (r.requestMethod || '') + '#' + (r.requestId !== undefined ? r.requestId : j);
+      if (!seen[key]) {
+        seen[key] = 1;
+        out.push(r);
+      }
+    }
+  }
+  return out;
+};
+
 PMD.isNoisePacket = function (pkt) {
   var cls = pkt.requestClass || '', mth = pkt.requestMethod || '';
   if (PMD.PURE_NOISE_SERVICES[cls]) return true;
-  if (cls === 'QuestService' && mth === 'getUpdates') {
-    var hasAct = PMD.findPostRequest([pkt], function (r) {
-      return r.requestClass === 'QuestService' && /^(advanceQuest|completeQuest|collectReward|finishQuestCondition)$/i.test(r.requestMethod || '');
-    });
-    return !hasAct;
-  }
-  var rx = PMD.READONLY_METHODS[cls];
-  return Boolean(rx && rx.test(mth));
+  if (!PMD.isReadOnlyCall(cls, mth)) return false;
+  var actReq = PMD.findPostRequest([pkt], function (r) {
+    return r.requestClass === cls && !PMD.isReadOnlyCall(r.requestClass, r.requestMethod || '');
+  });
+  return !actReq;
 };
 
 PMD.resolveCityEntityId = function (entityId, cityEntityId) {
