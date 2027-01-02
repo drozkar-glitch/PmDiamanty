@@ -279,6 +279,8 @@ PMD.scheduleAscendedDataRefresh = function (delayMs) {
   PMD.ascendedRefreshTimer = setTimeout(function () {
     PMD.ascendedRefreshTimer = null;
     PMD.updateAscendedHudCounter();
+    if (typeof PMD.updateDiaWellsHudCounter === 'function') PMD.updateDiaWellsHudCounter();
+    if (typeof PMD.refreshDiaWellsRadarData === 'function') PMD.refreshDiaWellsRadarData();
     if (typeof PMD.refreshActiveCityTargetData === 'function') PMD.refreshActiveCityTargetData();
     PMD.refreshOpenExtraPanel();
   }, wait);

@@ -5,14 +5,19 @@ var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
 PMD.collectableTabHooked = false;
 PMD.lastKnownCollectableCount = -1;
+PMD.lastKnownDiaTabCount = -1;
 
 PMD.injectCollectableTabStyles = function () {
   if (document.getElementById('pm-collectable-tab-styles')) return;
   var css = [
-    '#citymapExtraBody .tabs li.pm-collectable-tab span { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }',
+    '#citymapExtraBody .tabs li.pm-collectable-tab span, #citymapExtraBody .tabs li.pm-diabuildings-tab span { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }',
     '#citymapExtraBody .tabs li.pm-collectable-tab.has-ready:not(.active) span { color: #6ee7b7; }',
+    '#citymapExtraBody .tabs li.pm-diabuildings-tab.has-dia:not(.active) span { color: #38bdf8; }',
     '#citymapExtraBody .pm-col-dur { display: inline-block; padding: 0 5px; margin-left: 5px; border-radius: 4px; background: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.35); color: #bae6fd; font-size: 10.5px; font-weight: 700; }',
     '#citymapExtraBody .pm-col-reward { color: #fde68a; font-weight: 600; white-space: nowrap; }',
+    '#citymapExtraBody .pm-dia-amt { color: #38bdf8; font-weight: 800; white-space: nowrap; }',
+    '#citymapExtraBody .pm-dia-ready { color: #34d399; font-weight: 700; white-space: nowrap; }',
+    '#citymapExtraBody .pm-dia-wait { color: #cbd5e1; white-space: nowrap; }',
     '#citymapExtraBody .pm-col-mot { width: 20px; text-align: center; color: #fbbf24; }',
     '#citymapExtraBody .pm-col-empty { padding: 14px 10px; text-align: center; color: #94a3b8; font-style: italic; }'
   ].join('\n');
@@ -201,25 +206,84 @@ PMD.escapeHtmlText = function (str) {
     .replace(/"/g, '&quot;');
 };
 
-PMD.insertCollectableTabElement = function (count, isActive) {
+PMD.insertCustomExtraTabs = function (collectCount, diaCount, activeTabId) {
   if (!globalThis.jQuery || !globalThis.FH || FH.ActiveMap === 'OtherPlayer') return;
   var $ul = $('#citymapExtraBody .tabs ul.horizontal');
   if ($ul.length === 0) return;
 
-  $ul.find('li.pm-collectable-tab').remove();
-  if (isActive) $ul.find('li').removeClass('active');
+  $ul.find('li.pm-collectable-tab, li.pm-diabuildings-tab').remove();
+  if (activeTabId === 'collectable' || activeTabId === 'pm_diamonds') $ul.find('li').removeClass('active');
 
-  var cls = 'pm-collectable-tab' + (isActive ? ' active' : '') + (count > 0 ? ' has-ready' : '');
-  var $li = $('<li class="' + cls + '" data-original-title="Dokončené výroby ke sběru" onclick="CityMap.buildingGroupList(\'collectable\')"><span>📦 ' + count + '</span></li>');
+  var colCls = 'pm-collectable-tab' + (activeTabId === 'collectable' ? ' active' : '') + (collectCount > 0 ? ' has-ready' : '');
+  var $colLi = $('<li class="' + colCls + '" data-original-title="Dokončené výroby ke sběru" onclick="CityMap.buildingGroupList(\'collectable\')"><span>📦 ' + collectCount + '</span></li>');
+
+  var diaCls = 'pm-diabuildings-tab' + (activeTabId === 'pm_diamonds' ? ' active' : '') + (diaCount > 0 ? ' has-dia' : '');
+  var $diaLi = $('<li class="' + diaCls + '" data-original-title="Budovy s vylosovanými diamanty (hotové i běžící)" onclick="CityMap.buildingGroupList(\'pm_diamonds\')"><span>💎 ' + diaCount + '</span></li>');
 
   var $after = $ul.find('li[onclick*="\'decayed\'"], li[onclick*="\'ascendable\'"], li[onclick*="\'limited\'"]').last();
-  if ($after.length > 0) $li.insertAfter($after);
-  else $ul.prepend($li);
-
-  if (typeof $li.tooltip === 'function') {
-    try { $li.tooltip({ container: 'body' }); } catch (e) {}
+  if ($after.length > 0) {
+    $colLi.insertAfter($after);
+    $diaLi.insertAfter($colLi);
+  } else {
+    $ul.prepend($diaLi);
+    $ul.prepend($colLi);
   }
-  PMD.lastKnownCollectableCount = count;
+
+  if (typeof $colLi.tooltip === 'function') {
+    try { $colLi.tooltip({ container: 'body' }); $diaLi.tooltip({ container: 'body' }); } catch (e) {}
+  }
+  PMD.lastKnownCollectableCount = collectCount;
+  PMD.lastKnownDiaTabCount = diaCount;
+};
+
+PMD.renderDiaExtraTable = function (diaItems, savedFilter) {
+  if (!globalThis.jQuery) return;
+  var totalDia = 0;
+  for (var t = 0; t < diaItems.length; t++) totalDia += diaItems[t].diamonds;
+  var headExtra = totalDia > 0 ? (' — celkem +' + totalDia + ' 💎') : '';
+  $('#citymapExtra .title').text('Budovy s diamanty (' + diaItems.length + headExtra + ')');
+
+  var html = [
+    '<table class="foe-table text-smaller"><thead><tr>',
+    '<th>Budova</th>',
+    '<th class="text-right tdmin">Diamanty</th>',
+    '<th class="text-right tdmin">Stav</th>',
+    '</tr></thead><tbody>'
+  ];
+
+  if (diaItems.length === 0) {
+    html.push('<tr><td colspan="3" class="pm-col-empty">Žádná studánka ani jiná budova teď nemá v běžící či hotové výrobě diamanty.</td></tr>');
+  } else {
+    for (var i = 0; i < diaItems.length; i++) {
+      var it = diaItems[i];
+      var bgTag = it.isBg2x ? '<span class="pm-col-dur" title="Lze zdvojnásobit Modrou galaxií">2× MG</span>' : '';
+      var stText = it.isReady ? '✅ Hotovo' : ('⏳ ' + (it.timeLabel || 'běží'));
+      var stCls = it.isReady ? 'pm-dia-ready' : 'pm-dia-wait';
+      var searchKey = (it.name + ' ' + it.diamonds + ' ' + stText).toLowerCase();
+      html.push(
+        '<tr data-pm-bid="' + it.id + '" data-name="' + PMD.escapeHtmlText(searchKey) + '" onmouseenter="CityMap.hoverHighlightBuilding(' + it.id + ', true)" onmouseleave="CityMap.hoverHighlightBuilding(' + it.id + ', false)">' +
+        '<td>' + PMD.escapeHtmlText(it.name) + bgTag + '</td>' +
+        '<td class="text-right pm-dia-amt">+' + it.diamonds + ' 💎</td>' +
+        '<td class="text-right ' + stCls + '">' + PMD.escapeHtmlText(stText) + '</td>' +
+        '</tr>'
+      );
+    }
+  }
+  html.push('</tbody></table>');
+
+  var $oldTable = $('#citymapExtraBody table.foe-table');
+  if ($oldTable.length > 0) $oldTable.replaceWith(html.join(''));
+  else $('#citymapExtraBody').append(html.join(''));
+
+  var $rows = $('#citymapExtraBody .foe-table tbody tr[data-pm-bid]');
+  var $inp = $('#citymapExtraBody .nameFilter');
+  $inp.off('input').val(savedFilter || '').on('input', function () {
+    var term = String(this.value || '').toLowerCase();
+    $rows.each(function () {
+      var dn = this.getAttribute('data-name') || '';
+      this.style.display = dn.indexOf(term) !== -1 ? '' : 'none';
+    });
+  }).trigger('input');
 };
 
 PMD.renderCollectableExtraTable = function (items, savedFilter) {
@@ -271,11 +335,13 @@ PMD.renderCollectableExtraTable = function (items, savedFilter) {
 PMD.tickCollectableTabBadge = function () {
   if (!globalThis.jQuery || $('#citymapExtra').length === 0 || FH.ActiveMap === 'OtherPlayer') return;
   var items = PMD.getCollectableBuildings();
-  if (items.length === PMD.lastKnownCollectableCount) return;
-  if (PMD.getActiveExtraTabId() === 'collectable') {
+  var diaItems = (typeof PMD.getDiamondProducingBuildings === 'function') ? PMD.getDiamondProducingBuildings() : [];
+  if (items.length === PMD.lastKnownCollectableCount && diaItems.length === PMD.lastKnownDiaTabCount) return;
+  var activeId = PMD.getActiveExtraTabId();
+  if (activeId === 'collectable' || activeId === 'pm_diamonds') {
     PMD.refreshOpenExtraPanel();
   } else {
-    PMD.insertCollectableTabElement(items.length, false);
+    PMD.insertCustomExtraTabs(items.length, diaItems.length, activeId);
   }
 };
 
@@ -285,21 +351,25 @@ PMD.installCollectableTabHook = function () {
 
   var baseFn = CityMap.buildingGroupList;
   CityMap.buildingGroupList = async function (type) {
-    if (type === 'collectable' && globalThis.FH && FH.ActiveMap !== 'OtherPlayer') {
+    var ownCity = Boolean(globalThis.FH && FH.ActiveMap !== 'OtherPlayer');
+    if ((type === 'collectable' || type === 'pm_diamonds') && ownCity) {
       var savedFilter = globalThis.jQuery ? ($('#citymapExtraBody .nameFilter').val() || '') : '';
       PMD.prepareCityBuildingData();
       var readyItems = PMD.getCollectableBuildings();
+      var diaItems = (typeof PMD.getDiamondProducingBuildings === 'function') ? PMD.getDiamondProducingBuildings() : [];
       var res = await baseFn.call(this, 'all');
-      PMD.insertCollectableTabElement(readyItems.length, true);
-      PMD.renderCollectableExtraTable(readyItems, savedFilter);
+      PMD.insertCustomExtraTabs(readyItems.length, diaItems.length, type);
+      if (type === 'pm_diamonds') PMD.renderDiaExtraTable(diaItems, savedFilter);
+      else PMD.renderCollectableExtraTable(readyItems, savedFilter);
       if (typeof PMD.syncSelectedRowInExtra === 'function') PMD.syncSelectedRowInExtra();
       return res;
     }
 
     var out = await baseFn.apply(this, arguments);
-    if (globalThis.FH && FH.ActiveMap !== 'OtherPlayer') {
+    if (ownCity) {
       var list = PMD.getCollectableBuildings();
-      PMD.insertCollectableTabElement(list.length, false);
+      var dList = (typeof PMD.getDiamondProducingBuildings === 'function') ? PMD.getDiamondProducingBuildings() : [];
+      PMD.insertCustomExtraTabs(list.length, dList.length, type || 'limited');
     }
     if (typeof PMD.syncSelectedRowInExtra === 'function') PMD.syncSelectedRowInExtra();
     return out;
