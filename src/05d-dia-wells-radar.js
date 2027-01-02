@@ -139,7 +139,7 @@ PMD.getBuildingCurrentDiamonds = function (raw, meta) {
 
 PMD.getDiamondProducingBuildings = function () {
   if (!globalThis.FH || !FH.Main || !FH.Main.CityMapData || !FH.Main.CityEntities) return [];
-  if (FH.ActiveMap === 'OtherPlayer') return [];
+  if (PMD.actualIsoGrid === 'OtherPlayer') return [];
   var entities = FH.Main.CityEntities;
   var vals = Object.values(FH.Main.CityMapData);
   var nowSec = PMD.getNowUnixSec();
@@ -160,10 +160,12 @@ PMD.getDiamondProducingBuildings = function () {
     var placeSize = meta.components && meta.components.AllAge && meta.components.AllAge.placement && meta.components.AllAge.placement.size;
     var width = Number(meta.width || (placeSize && placeSize.x) || 1);
     var length = Number(meta.length || (placeSize && placeSize.y) || 1);
+    var bx = (raw.x !== undefined) ? Number(raw.x) : Number((raw.position && raw.position.x) || 0);
+    var by = (raw.y !== undefined) ? Number(raw.y) : Number((raw.position && raw.position.y) || 0);
 
     out.push({
       id: raw.id, name: meta.name || raw.cityentity_id,
-      x: Number(raw.x || 0), y: Number(raw.y || 0), width: width, length: length,
+      x: bx, y: by, width: width, length: length,
       diamonds: dia, isReady: isReady, nextAt: nextAt, remSec: remSec,
       timeLabel: isReady ? 'Hotovo' : PMD.formatRemainingShort(remSec),
       isBg2x: !PMD.isWellNonBoostableByBg(raw.cityentity_id, meta.type)
@@ -250,10 +252,11 @@ PMD.renderDiaWellsFrame = function () {
   var layer = PMD.ensureDiaWellsLayer();
   var canvas = document.querySelector('#openfl-content canvas');
   var rect = canvas ? canvas.getBoundingClientRect() : null;
-  var mapOk = globalThis.FH && (FH.ActiveMap === 'main' || FH.ActiveMap === 'reconstruction');
+  var mapOk = typeof PMD.isMainCityVisualActive === 'function' ? PMD.isMainCityVisualActive() : true;
   var scene = (rect && mapOk && !PMD.isGameModalOpen()) ? PMD.getActiveIsoScene() : null;
+  var basis = (scene && typeof PMD.computeIsoBasis === 'function') ? PMD.computeIsoBasis(scene, rect) : null;
 
-  if (!rect || !scene || rect.width <= 0 || rect.height <= 0) {
+  if (!basis) {
     layer.style.display = 'none';
     PMD.diaWellsRaf = requestAnimationFrame(PMD.renderDiaWellsFrame);
     return;
@@ -265,8 +268,6 @@ PMD.renderDiaWellsFrame = function () {
   layer.style.width = rect.width + 'px';
   layer.style.height = rect.height + 'px';
 
-  var vpW = (scene._viewPort && scene._viewPort.width) ? scene._viewPort.width : rect.width;
-  var ratio = vpW > 0 ? (rect.width / vpW) : 1;
   var nowSec = PMD.getNowUnixSec();
   var activeKeys = {};
   var offIdx = 0;
@@ -279,60 +280,57 @@ PMD.renderDiaWellsFrame = function () {
     var remNow = isReadyNow ? 0 : (it.nextAt > nowSec ? (it.nextAt - nowSec) : it.remSec);
     var timeTxt = isReadyNow ? '✅ Hotovo' : ('⏳ ' + PMD.formatRemainingShort(remNow));
 
-    try {
-      var p00 = scene.isoToScreen(it.x, it.y);
-      var p10 = scene.isoToScreen(it.x + it.width, it.y);
-      var p11 = scene.isoToScreen(it.x + it.width, it.y + it.length);
-      var p01 = scene.isoToScreen(it.x, it.y + it.length);
-      var pc = scene.isoToScreen(it.x + it.width * 0.5, it.y + it.length * 0.5);
-      var cx = pc.x * ratio, cy = pc.y * ratio;
-      var inView = isFinite(cx) && isFinite(cy) && cx >= 34 && cx <= rect.width - 54 && cy >= 52 && cy <= rect.height - 42;
+    var p00 = basis.project(it.x, it.y);
+    var p10 = basis.project(it.x + it.width, it.y);
+    var p11 = basis.project(it.x + it.width, it.y + it.length);
+    var p01 = basis.project(it.x, it.y + it.length);
+    var pc = basis.project(it.x + it.width * 0.5, it.y + it.length * 0.5);
+    var cx = pc.x, cy = pc.y;
+    var bounds = PMD.getSafeEdgeBounds ? PMD.getSafeEdgeBounds(rect, offIdx) : { minX: 95, maxX: Math.max(110, rect.width - 135), minY: 78, maxY: Math.max(98, rect.height - 78), extraRect: null };
+    var inView = isFinite(cx) && isFinite(cy) && cx >= 34 && cx <= rect.width - 54 && cy >= 52 && cy <= rect.height - 42;
+    var covered = inView && PMD.isPointCoveredByExtra && PMD.isPointCoveredByExtra(cx, cy, bounds.extraRect);
 
-      if (inView) {
-        var pts = (p00.x * ratio).toFixed(1) + ',' + (p00.y * ratio).toFixed(1) + ' ' +
-                  (p10.x * ratio).toFixed(1) + ',' + (p10.y * ratio).toFixed(1) + ' ' +
-                  (p11.x * ratio).toFixed(1) + ',' + (p11.y * ratio).toFixed(1) + ' ' +
-                  (p01.x * ratio).toFixed(1) + ',' + (p01.y * ratio).toFixed(1);
-        nodes.poly.style.display = '';
-        nodes.poly.setAttribute('class', isReadyNow ? 'pm-dw-poly-ready' : 'pm-dw-poly-wait');
-        nodes.poly.setAttribute('points', pts);
+    if (inView) {
+      var pts = p00.x.toFixed(1) + ',' + p00.y.toFixed(1) + ' ' + p10.x.toFixed(1) + ',' + p10.y.toFixed(1) + ' ' +
+                p11.x.toFixed(1) + ',' + p11.y.toFixed(1) + ' ' + p01.x.toFixed(1) + ',' + p01.y.toFixed(1);
+      nodes.poly.style.display = '';
+      nodes.poly.setAttribute('class', isReadyNow ? 'pm-dw-poly-ready' : 'pm-dw-poly-wait');
+      nodes.poly.setAttribute('points', pts);
 
-        var lift = Math.min(44, Math.max(16, Math.abs((p11.y - p00.y) * ratio) * 0.34));
-        nodes.pin.style.display = 'flex';
-        nodes.pin.style.left = cx.toFixed(1) + 'px';
-        nodes.pin.style.top = (cy - lift).toFixed(1) + 'px';
-        var pill = nodes.pin.querySelector('.pm-dw-pill');
-        pill.className = 'pm-dw-pill' + (isReadyNow ? ' is-ready' : '');
-        var amtEl = nodes.pin.querySelector('.pm-dw-amt');
-        var amtTxt = '💎 +' + it.diamonds;
-        if (amtEl.textContent !== amtTxt) amtEl.textContent = amtTxt;
-        nodes.pin.querySelector('.pm-dw-bg2x').style.display = it.isBg2x ? '' : 'none';
-        var tmEl = nodes.pin.querySelector('.pm-dw-time');
-        if (tmEl.textContent !== timeTxt) tmEl.textContent = timeTxt;
-        nodes.edge.style.display = 'none';
-      } else {
-        nodes.poly.style.display = 'none';
-        nodes.pin.style.display = 'none';
-        nodes.edge.style.display = 'inline-flex';
-        nodes.edge.className = 'pm-dw-edge' + (isReadyNow ? ' is-ready' : '');
+      var lift = Math.min(44, Math.max(16, Math.abs(p11.y - p00.y) * 0.34));
+      nodes.pin.style.display = 'flex';
+      nodes.pin.style.left = cx.toFixed(1) + 'px';
+      nodes.pin.style.top = (cy - lift).toFixed(1) + 'px';
+      var pill = nodes.pin.querySelector('.pm-dw-pill');
+      pill.className = 'pm-dw-pill' + (isReadyNow ? ' is-ready' : '');
+      var amtEl = nodes.pin.querySelector('.pm-dw-amt');
+      var amtTxt = '💎 +' + it.diamonds;
+      if (amtEl.textContent !== amtTxt) amtEl.textContent = amtTxt;
+      nodes.pin.querySelector('.pm-dw-bg2x').style.display = it.isBg2x ? '' : 'none';
+      var tmEl = nodes.pin.querySelector('.pm-dw-time');
+      if (tmEl.textContent !== timeTxt) tmEl.textContent = timeTxt;
+    } else {
+      nodes.poly.style.display = 'none';
+      nodes.pin.style.display = 'none';
+    }
 
-        var midX = rect.width * 0.5, midY = rect.height * 0.5;
-        var dx = cx - midX, dy = cy - midY;
-        var ang = Math.atan2(dy, dx) * 180 / Math.PI;
-        var minX = 95, maxX = Math.max(110, rect.width - 135);
-        var minY = 78 + (offIdx % 4) * 28, maxY = Math.max(minY + 20, rect.height - 78);
-        offIdx++;
-        var halfW = (maxX - minX) * 0.5, halfH = (maxY - minY) * 0.5;
-        var cbx = (minX + maxX) * 0.5, cby = (minY + maxY) * 0.5;
-        var k = Math.min(1, Math.abs(dx) > 0.001 ? halfW / Math.abs(dx) : 9999, Math.abs(dy) > 0.001 ? halfH / Math.abs(dy) : 9999);
-
-        nodes.edge.style.left = (cbx + dx * k).toFixed(1) + 'px';
-        nodes.edge.style.top = (cby + dy * k).toFixed(1) + 'px';
-        nodes.edge.querySelector('.pm-dw-eamt').textContent = '💎 +' + it.diamonds;
-        nodes.edge.querySelector('.pm-dw-ename').textContent = it.name + (isReadyNow ? ' ✅' : '');
-        nodes.edge.querySelector('.pm-dw-arrow').style.transform = 'rotate(' + ang.toFixed(1) + 'deg)';
-      }
-    } catch (e) {}
+    if (!inView || covered) {
+      offIdx++;
+      nodes.edge.style.display = 'inline-flex';
+      nodes.edge.className = 'pm-dw-edge' + (isReadyNow ? ' is-ready' : '');
+      var cbx = (bounds.minX + bounds.maxX) * 0.5, cby = (bounds.minY + bounds.maxY) * 0.5;
+      var dx = cx - cbx, dy = cy - cby;
+      var ang = Math.atan2(dy, dx) * 180 / Math.PI;
+      var halfW = (bounds.maxX - bounds.minX) * 0.5, halfH = (bounds.maxY - bounds.minY) * 0.5;
+      var k = Math.min(1, Math.abs(dx) > 0.001 ? halfW / Math.abs(dx) : 9999, Math.abs(dy) > 0.001 ? halfH / Math.abs(dy) : 9999);
+      nodes.edge.style.left = (cbx + dx * k).toFixed(1) + 'px';
+      nodes.edge.style.top = (cby + dy * k).toFixed(1) + 'px';
+      nodes.edge.querySelector('.pm-dw-eamt').textContent = '💎 +' + it.diamonds;
+      nodes.edge.querySelector('.pm-dw-ename').textContent = it.name + (covered ? ' (pod oknem)' : '') + (isReadyNow ? ' ✅' : '');
+      nodes.edge.querySelector('.pm-dw-arrow').style.transform = 'rotate(' + ang.toFixed(1) + 'deg)';
+    } else {
+      nodes.edge.style.display = 'none';
+    }
   }
 
   var poolKeys = Object.keys(PMD.diaWellsNodePool);
