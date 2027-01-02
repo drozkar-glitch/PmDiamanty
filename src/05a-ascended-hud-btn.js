@@ -273,26 +273,29 @@ PMD.toggleAscendedPanel = async function () {
   }
 };
 
-PMD.scheduleAscendedDataRefresh = function () {
+PMD.scheduleAscendedDataRefresh = function (delayMs) {
   if (PMD.ascendedRefreshTimer) clearTimeout(PMD.ascendedRefreshTimer);
+  var wait = (typeof delayMs === 'number' && delayMs >= 0) ? delayMs : 650;
   PMD.ascendedRefreshTimer = setTimeout(function () {
     PMD.ascendedRefreshTimer = null;
     PMD.updateAscendedHudCounter();
-    PMD.refreshOpenExtraPanel();
     if (typeof PMD.refreshActiveCityTargetData === 'function') PMD.refreshActiveCityTargetData();
-  }, 850);
+    PMD.refreshOpenExtraPanel();
+  }, wait);
 };
 
 PMD.installAscendedProxyHooks = function () {
   if (PMD.ascendedProxyHooked) return true;
   if (!globalThis.FH || !FH.proxy || typeof FH.proxy.addCustomHandler !== 'function') return false;
-  var trigger = function () { PMD.scheduleAscendedDataRefresh(); };
-  FH.proxy.addCustomHandler('CityMapUpdated', trigger);
+  var trigger = function () { PMD.scheduleAscendedDataRefresh(650); };
+  var fastTrigger = function () { PMD.scheduleAscendedDataRefresh(220); };
+  FH.proxy.addCustomHandler('CityMapUpdated', fastTrigger);
   FH.proxy.addCustomHandler('InventoryUpdated', trigger);
   FH.proxy.addCustomHandler('ActiveMapUpdated', function () { PMD.updateAscendedHudCounter(); });
   if (typeof FH.proxy.addHandler === 'function') {
     FH.proxy.addHandler('StartupService', 'getData', trigger);
     FH.proxy.addHandler('CityMapService', 'all', trigger);
+    FH.proxy.addHandler('CityProductionService', 'all', fastTrigger);
   }
   PMD.ascendedProxyHooked = true;
   return true;
@@ -363,7 +366,10 @@ PMD.bootAscendedHudButton = function () {
     }, 250);
   }
   setTimeout(function () { PMD.updateAscendedHudCounter(); }, 2500);
-  setInterval(function () { PMD.updateAscendedHudCounter(); }, 30000);
+  setInterval(function () {
+    PMD.updateAscendedHudCounter();
+    if (typeof PMD.tickCollectableTabBadge === 'function') PMD.tickCollectableTabBadge();
+  }, 15000);
 };
 
 PMD.bootAscendedHudButton();

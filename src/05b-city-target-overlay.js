@@ -75,10 +75,15 @@ PMD.resolveBuildingTargetInfo = function (buildingId) {
   var length = Number(meta.length || (placeSize && placeSize.y) || (bData && bData.size && bData.size.length) || 1);
 
   var sub = '';
-  if (raw && raw.decayedFromCityEntityId !== undefined) {
+  var fromCollectable = (typeof PMD.getActiveExtraTabId === 'function' && PMD.getActiveExtraTabId() === 'collectable');
+  if (fromCollectable && typeof PMD.getCollectableTargetSub === 'function') {
+    sub = PMD.getCollectableTargetSub(buildingId, raw, bData);
+  } else if (raw && raw.decayedFromCityEntityId !== undefined) {
     sub = '⬇️ Spadlé povznesení';
   } else if (raw && raw.type === 'generic_building' && raw.state && raw.state.decaysAt && typeof globalThis.moment === 'function') {
     sub = '⏳ ' + moment.unix(Number(raw.state.decaysAt)).fromNow();
+  } else if (typeof PMD.isBuildingIdCollectable === 'function' && PMD.isBuildingIdCollectable(buildingId)) {
+    sub = '✅ Hotovo ke sběru';
   }
 
   return {
@@ -89,6 +94,7 @@ PMD.resolveBuildingTargetInfo = function (buildingId) {
     width: width,
     length: length,
     sub: sub,
+    fromCollectableTab: fromCollectable,
     mapScope: 'main'
   };
 };
@@ -176,9 +182,18 @@ PMD.clearCityTarget = function () {
 
 PMD.refreshActiveCityTargetData = function () {
   if (!PMD.cityTarget) return;
+  var prevFromCollectable = Boolean(PMD.cityTarget.fromCollectableTab);
+  if (prevFromCollectable && typeof PMD.isBuildingIdCollectable === 'function' && !PMD.isBuildingIdCollectable(PMD.cityTarget.id)) {
+    PMD.clearCityTarget();
+    return;
+  }
   var updated = PMD.resolveBuildingTargetInfo(PMD.cityTarget.id);
-  if (!updated) PMD.clearCityTarget();
-  else PMD.cityTarget = updated;
+  if (!updated) {
+    PMD.clearCityTarget();
+  } else {
+    updated.fromCollectableTab = prevFromCollectable;
+    PMD.cityTarget = updated;
+  }
 };
 
 PMD.renderCityTargetFrame = function () {
