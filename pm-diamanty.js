@@ -9,7 +9,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.3.2';
+PMD.VERSION = '1.4.0';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 PMD.PAGE_BOOT_TS = Date.now();
@@ -4223,4 +4223,1373 @@ PMD.bootDiaWellsRadar = function () {
 };
 
 PMD.bootDiaWellsRadar();
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.RC_SKIP_TYPES = {
+  friends_tavern: 1,
+  impediment: 1,
+  hub_part: 1,
+  off_grid: 1,
+  outpost_ship: 1,
+  hub_main: 1
+};
+
+PMD.RC_TAB_MAP = {
+  culture: 'happ',
+  cultural_goods_production: 'prod',
+  decoration: 'happ',
+  diplomacy: 'happ',
+  static_provider: 'happ',
+  random_production: 'prod',
+  military: 'prod',
+  goods: 'prod',
+  production: 'prod',
+  residential: 'prod',
+  tower: 'prod',
+  clan_power_production: 'prod'
+};
+
+PMD.RC_TAB_LABELS = {
+  prod: '⚒️ Výrobní',
+  happ: '🎭 Kulturní',
+  greatbuilding: '🏛️ VB',
+  street: '🛣️ Cesty'
+};
+
+PMD.inReconstructionMode = false;
+PMD.rcMenuSeenOnStage = false;
+PMD.rcLegoEnabled = false;
+PMD.rcPlan = null;
+PMD.rcDraft = {};
+PMD.rcEval = null;
+PMD.rcSelectedMetaId = '';
+PMD.rcFhPlansCache = null;
+PMD.rcHooksInstalled = false;
+PMD.rcViewOpts = {
+  autoNext: true,
+  showStreets: false,
+  showGhosts: false,
+  search: ''
+};
+
+PMD.getRcStorageKey = function () {
+  return 'PmDiamanty_RcLegoPlan_v1_' + PMD.getCurrentWorld();
+};
+
+PMD.checkRcStarlingMenu = function () {
+  var menus = (globalThis.FH && FH.game && Array.isArray(FH.game.constructionMenus)) ? FH.game.constructionMenus : [];
+  var rcMenus = [];
+  for (var i = 0; i < menus.length; i++) {
+    try {
+      var nm = menus[i] && menus[i].__class__ && menus[i].__class__.__name__;
+      if (nm && String(nm).slice(-19) === '.ReconstructionMenu') rcMenus.push(menus[i]);
+    } catch (e) {}
+  }
+  if (rcMenus.length === 0) return 0;
+  for (var j = 0; j < rcMenus.length; j++) {
+    try { if (rcMenus[j].stage) return 1; } catch (e) {}
+  }
+  return -1;
+};
+
+PMD.isReconstructionModeActive = function () {
+  var st = PMD.checkRcStarlingMenu();
+  if (st === 1) {
+    PMD.rcMenuSeenOnStage = true;
+    return Boolean(PMD.inReconstructionMode);
+  }
+  if (st === -1 && PMD.rcMenuSeenOnStage) return false;
+  return Boolean(
+    PMD.inReconstructionMode &&
+    (PMD.actualIsoGrid === 'reconstruction' || (globalThis.FH && FH.ActiveMap === 'reconstruction'))
+  );
+};
+
+PMD.resolveRcEntityMeta = function (metaId, fallbackMetaMap) {
+  var id = String(metaId || '');
+  var fhMeta = (globalThis.FH && FH.Main && FH.Main.CityEntities && FH.Main.CityEntities[id]) || null;
+  var fbMeta = (fallbackMetaMap && fallbackMetaMap[id]) || null;
+  var type = (fhMeta && fhMeta.type) || (fbMeta && fbMeta.type) || (id.indexOf('S_') === 0 ? 'street' : 'generic_building');
+  var ps = fhMeta && fhMeta.components && fhMeta.components.AllAge && fhMeta.components.AllAge.placement && fhMeta.components.AllAge.placement.size;
+  var fbPs = fbMeta && fbMeta.components && fbMeta.components.AllAge && fbMeta.components.AllAge.placement && fbMeta.components.AllAge.placement.size;
+  var width = Math.max(1, Number((fhMeta && fhMeta.width) || (ps && ps.x) || (fbMeta && fbMeta.width) || (fbPs && fbPs.x) || 1));
+  var length = Math.max(1, Number((fhMeta && fhMeta.length) || (ps && ps.y) || (fbMeta && fbMeta.length) || (fbPs && fbPs.y) || 1));
+  var name = (fhMeta && fhMeta.name) || (fbMeta && fbMeta.name) || id;
+  return {
+    id: id,
+    name: String(name),
+    type: String(type),
+    width: width,
+    length: length,
+    isStreet: type === 'street',
+    skip: Boolean(PMD.RC_SKIP_TYPES[type])
+  };
+};
+
+PMD.parseRcPlannerJson = function (rawObj, sourceLabel) {
+  if (!rawObj || typeof rawObj !== 'object') {
+    return { ok: false, error: 'Neplatný JSON soubor plánovače.' };
+  }
+  var rawList = null;
+  if (Array.isArray(rawObj.mapBuildings)) rawList = rawObj.mapBuildings;
+  else if (rawObj.CityMapData && typeof rawObj.CityMapData === 'object') rawList = Object.values(rawObj.CityMapData);
+  else if (rawObj.cityData && typeof rawObj.cityData === 'object') rawList = Object.values(rawObj.cityData);
+  if (!Array.isArray(rawList)) {
+    return { ok: false, error: 'Soubor neobsahuje mapBuildings ani CityMapData z plánovače města.' };
+  }
+
+  var srcEntities = (rawObj.CityEntities && typeof rawObj.CityEntities === 'object') ? rawObj.CityEntities : {};
+  var cdTypeByMeta = {};
+  if (rawObj.cityData && typeof rawObj.cityData === 'object') {
+    var cdVals = Object.values(rawObj.cityData);
+    for (var c = 0; c < cdVals.length; c++) {
+      if (cdVals[c] && cdVals[c].cityentity_id && cdVals[c].type) cdTypeByMeta[cdVals[c].cityentity_id] = cdVals[c].type;
+    }
+  }
+  var fallbackMeta = {};
+  var seenPos = new Set();
+  var entries = [];
+
+  for (var i = 0; i < rawList.length; i++) {
+    var item = rawList[i];
+    if (!item || item.stored || item.deleted) continue;
+    var metaId = String(item.metaId || item.cityentity_id || (item.data && item.data.cityentity_id) || '').trim();
+    if (!metaId) continue;
+    var x = Math.round(Number(item.x !== undefined ? item.x : (item.position && item.position.x)));
+    var y = Math.round(Number(item.y !== undefined ? item.y : (item.position && item.position.y)));
+    if (!isFinite(x) || !isFinite(y)) continue;
+
+    var posKey = x + ',' + y;
+    if (seenPos.has(posKey)) continue;
+
+    var itemType = item.type || cdTypeByMeta[metaId] || '';
+    if (srcEntities[metaId] && !fallbackMeta[metaId]) {
+      var sm = srcEntities[metaId];
+      var sps = sm.components && sm.components.AllAge && sm.components.AllAge.placement && sm.components.AllAge.placement.size;
+      fallbackMeta[metaId] = {
+        name: sm.name || metaId,
+        type: sm.type || itemType || '',
+        width: Number(sm.width || (sps && sps.x) || 1),
+        length: Number(sm.length || (sps && sps.y) || 1)
+      };
+    } else if (itemType && !fallbackMeta[metaId]) {
+      fallbackMeta[metaId] = { name: metaId, type: String(itemType), width: 1, length: 1 };
+    }
+
+    var resolved = PMD.resolveRcEntityMeta(metaId, fallbackMeta);
+    if (resolved.skip) continue;
+
+    seenPos.add(posKey);
+    entries.push([metaId, x, y]);
+  }
+
+  if (entries.length === 0) {
+    return { ok: false, error: 'V plánu nebyly nalezeny žádné umístěné budovy města.' };
+  }
+
+  var label = String(sourceLabel || rawObj.planName || (rawObj.player && rawObj.player.name ? ('Plán: ' + rawObj.player.name) : 'Plán města')).trim();
+  return {
+    ok: true,
+    plan: {
+      version: 1,
+      name: label,
+      savedAt: Date.now(),
+      entries: entries,
+      fallbackMeta: fallbackMeta
+    }
+  };
+};
+
+PMD.setRcPlan = function (planObj, persist) {
+  PMD.rcPlan = planObj || null;
+  PMD.rcEval = null;
+  if (persist !== false) {
+    try {
+      if (PMD.rcPlan) window.localStorage.setItem(PMD.getRcStorageKey(), JSON.stringify(PMD.rcPlan));
+      else window.localStorage.removeItem(PMD.getRcStorageKey());
+    } catch (e) {}
+  }
+  if (typeof PMD.evaluateRcLegoState === 'function') PMD.evaluateRcLegoState();
+  if (typeof PMD.renderRcLegoBoxBody === 'function') PMD.renderRcLegoBoxBody();
+};
+
+PMD.loadRcPlanFromStorage = function () {
+  if (PMD.rcPlan) return PMD.rcPlan;
+  try {
+    var raw = window.localStorage.getItem(PMD.getRcStorageKey());
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) {
+      PMD.rcPlan = parsed;
+      return PMD.rcPlan;
+    }
+  } catch (e) {}
+  return null;
+};
+
+PMD.clearRcPlan = function () {
+  PMD.rcSelectedMetaId = '';
+  PMD.setRcPlan(null, true);
+};
+
+PMD.loadRcPlanFromFhDb = async function (planId, planName) {
+  if (!PMD.isReconstructionModeActive()) return { ok: false, error: 'Režim přestavby není aktivní.' };
+  if (!globalThis.FH || !FH.Main || typeof FH.Main.sendExtMessage !== 'function') {
+    return { ok: false, error: 'Databáze Forge Hammer Planneru není dostupná.' };
+  }
+  try {
+    var rows = await FH.Main.sendExtMessage({ type: 'Planner.getBuildingList', planId: Number(planId) });
+    var mapBuildings = [];
+    for (var i = 0; i < (rows || []).length; i++) {
+      var r = rows[i], p = {};
+      try { p = r.JSON ? JSON.parse(r.JSON) : {}; } catch (e) { p = {}; }
+      if (p.stored || p.deleted) continue;
+      if (p.cityentity_id) mapBuildings.push({ metaId: p.cityentity_id, x: r.x, y: r.y, type: p.type });
+    }
+    var res = PMD.parseRcPlannerJson({ mapBuildings: mapBuildings }, planName || ('Hammer Plán #' + planId));
+    if (res.ok) PMD.setRcPlan(res.plan, true);
+    return res;
+  } catch (err) {
+    return { ok: false, error: 'Nepodařilo se načíst plán z databáze Hammeru.' };
+  }
+};
+
+PMD.syncRcDraftFromList = function (list) {
+  var next = {};
+  var arr = Array.isArray(list) ? list : [];
+  if (arr.length === 0 && globalThis.FH && FH.Main && FH.Main.CityMapData) {
+    var cityVals = Object.values(FH.Main.CityMapData);
+    for (var c = 0; c < cityVals.length; c++) {
+      var cv = cityVals[c];
+      if (!cv || cv.id === undefined) continue;
+      var hasPos = (cv.x !== undefined && cv.y !== undefined);
+      next[cv.id] = { entityId: cv.id, position: hasPos ? { x: Number(cv.x), y: Number(cv.y) } : null };
+    }
+  } else {
+    for (var i = 0; i < arr.length; i++) {
+      var b = arr[i];
+      if (!b || b.entityId === undefined) continue;
+      var pos = (b.position && b.position.x !== undefined && b.position.y !== undefined)
+        ? { x: Number(b.position.x), y: Number(b.position.y) }
+        : null;
+      next[b.entityId] = { entityId: b.entityId, position: pos };
+    }
+  }
+  PMD.rcDraft = next;
+  PMD.rcEval = null;
+};
+
+PMD.applyRcSaveDraftPatch = function (changes) {
+  PMD.ensureRcDraftSeeded();
+  var arr = Array.isArray(changes) ? changes : [];
+  for (var i = 0; i < arr.length; i++) {
+    var ch = arr[i];
+    if (!ch || ch.entityId === undefined) continue;
+    var pos = (ch.position && ch.position.x !== undefined && ch.position.y !== undefined)
+      ? { x: Number(ch.position.x), y: Number(ch.position.y) }
+      : null;
+    PMD.rcDraft[ch.entityId] = { entityId: ch.entityId, position: pos };
+  }
+  PMD.rcEval = null;
+};
+
+PMD.ensureRcDraftSeeded = function () {
+  if (PMD.rcDraft && Object.keys(PMD.rcDraft).length > 0) return;
+  if (typeof reconstruction !== 'undefined' && reconstruction && reconstruction.draft && Object.keys(reconstruction.draft).length > 0) {
+    PMD.syncRcDraftFromList(Object.values(reconstruction.draft));
+    return;
+  }
+  if (globalThis.FH && FH.Main && FH.Main.CityMapData) {
+    PMD.syncRcDraftFromList([]);
+  }
+};
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.findRcMenuLocation = function (metaId, metaType) {
+  var prefix = String(metaId) + '#';
+  var tabOrder = ['prod', 'happ', 'greatbuilding', 'street'];
+  if (typeof reconstruction !== 'undefined' && reconstruction && reconstruction.pages) {
+    var best = null;
+    for (var t = 0; t < tabOrder.length; t++) {
+      var tab = tabOrder[t];
+      var list = reconstruction.pages[tab];
+      if (!Array.isArray(list)) continue;
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i]).indexOf(prefix) === 0) {
+          var page = Math.floor(i / 4) + 1;
+          var slot = (i % 4) + 1;
+          var rank = page * 100 + t * 10 + slot;
+          if (!best || rank < best.sortRank) {
+            best = { tab: tab, tabLabel: PMD.RC_TAB_LABELS[tab] || tab, page: page, slot: slot, sortRank: rank };
+          }
+          break;
+        }
+      }
+    }
+    if (best) return best;
+  }
+  var gTab = String(metaId).charAt(0) === 'W' ? 'prod' : (PMD.RC_TAB_MAP[metaType] || metaType || 'prod');
+  return { tab: gTab, tabLabel: PMD.RC_TAB_LABELS[gTab] || '', page: null, slot: null, sortRank: 90000 };
+};
+
+PMD.buildRcStreetRuns = function (unplacedStreets) {
+  var byMeta1x1 = {}, runs = [];
+  for (var i = 0; i < unplacedStreets.length; i++) {
+    var s = unplacedStreets[i];
+    if (s.width === 1 && s.length === 1) {
+      if (!byMeta1x1[s.metaId]) byMeta1x1[s.metaId] = { name: s.name, set: new Set() };
+      byMeta1x1[s.metaId].set.add(s.x + ',' + s.y);
+    } else {
+      runs.push({ metaId: s.metaId, name: s.name, x1: s.x, y1: s.y, x2: s.x, y2: s.y, width: s.width, length: s.length, count: 1, is2x2: true });
+    }
+  }
+  var metaIds = Object.keys(byMeta1x1);
+  for (var m = 0; m < metaIds.length; m++) {
+    var mid = metaIds[m], info = byMeta1x1[mid], rem = info.set;
+    while (rem.size > 0) {
+      var bestRun = null;
+      var keys = Array.from(rem);
+      for (var k = 0; k < keys.length; k++) {
+        var parts = keys[k].split(','), cx = Number(parts[0]), cy = Number(parts[1]);
+        var hx1 = cx, hx2 = cx;
+        while (rem.has((hx1 - 1) + ',' + cy)) hx1--;
+        while (rem.has((hx2 + 1) + ',' + cy)) hx2++;
+        var hLen = hx2 - hx1 + 1;
+        if (!bestRun || hLen > bestRun.count || (hLen === bestRun.count && (cy < bestRun.y1 || (cy === bestRun.y1 && hx1 < bestRun.x1)))) {
+          bestRun = { metaId: mid, name: info.name, x1: hx1, y1: cy, x2: hx2, y2: cy, width: hLen, length: 1, count: hLen, is2x2: false };
+        }
+        var vy1 = cy, vy2 = cy;
+        while (rem.has(cx + ',' + (vy1 - 1))) vy1--;
+        while (rem.has(cx + ',' + (vy2 + 1))) vy2++;
+        var vLen = vy2 - vy1 + 1;
+        if (!bestRun || vLen > bestRun.count || (vLen === bestRun.count && (vy1 < bestRun.y1 || (vy1 === bestRun.y1 && cx < bestRun.x1)))) {
+          bestRun = { metaId: mid, name: info.name, x1: cx, y1: vy1, x2: cx, y2: vy2, width: 1, length: vLen, count: vLen, is2x2: false };
+        }
+      }
+      runs.push(bestRun);
+      for (var rx = bestRun.x1; rx <= bestRun.x2; rx++) {
+        for (var ry = bestRun.y1; ry <= bestRun.y2; ry++) rem.delete(rx + ',' + ry);
+      }
+    }
+  }
+  runs.sort(function (a, b) { return (b.count - a.count) || (a.y1 - b.y1) || (a.x1 - b.x1); });
+  return runs;
+};
+
+PMD.evaluateRcLegoState = function () {
+  PMD.ensureRcDraftSeeded();
+  if (!PMD.rcPlan || !Array.isArray(PMD.rcPlan.entries)) {
+    PMD.rcEval = null;
+    return null;
+  }
+
+  var fb = PMD.rcPlan.fallbackMeta || {};
+  var slotByKey = {};
+  var slots = [];
+  var totalB = 0, totalS = 0;
+  var plannedCountByMeta = {};
+
+  for (var i = 0; i < PMD.rcPlan.entries.length; i++) {
+    var e = PMD.rcPlan.entries[i];
+    var metaId = String(e[0]), x = Number(e[1]), y = Number(e[2]);
+    var meta = PMD.resolveRcEntityMeta(metaId, fb);
+    if (meta.skip) continue;
+    var key = metaId + '@' + x + ',' + y;
+    if (slotByKey[key]) continue;
+    var slot = {
+      key: key, metaId: metaId, name: meta.name, type: meta.type,
+      x: x, y: y, width: meta.width, length: meta.length, isStreet: meta.isStreet,
+      placed: false, placedEntityId: null
+    };
+    slotByKey[key] = slot;
+    slots.push(slot);
+    plannedCountByMeta[metaId] = (plannedCountByMeta[metaId] || 0) + 1;
+    if (meta.isStreet) totalS++; else totalB++;
+  }
+
+  var ownedByMeta = {};
+  var misplaced = [];
+  var cityMap = (globalThis.FH && FH.Main && FH.Main.CityMapData) ? FH.Main.CityMapData : {};
+  var draftVals = Object.values(PMD.rcDraft || {});
+
+  for (var d = 0; d < draftVals.length; d++) {
+    var dr = draftVals[d];
+    if (!dr || dr.entityId === undefined) continue;
+    var cEnt = cityMap[dr.entityId];
+    if (!cEnt || !cEnt.cityentity_id) continue;
+    var mid = String(cEnt.cityentity_id);
+    var dMeta = PMD.resolveRcEntityMeta(mid, fb);
+    if (dMeta.skip) continue;
+
+    if (!ownedByMeta[mid]) ownedByMeta[mid] = { total: 0, placed: 0, stored: 0 };
+    ownedByMeta[mid].total++;
+
+    if (dr.position && dr.position.x !== undefined && dr.position.y !== undefined) {
+      ownedByMeta[mid].placed++;
+      var px = Math.round(Number(dr.position.x)), py = Math.round(Number(dr.position.y));
+      var matchSlot = slotByKey[mid + '@' + px + ',' + py];
+      if (matchSlot && !matchSlot.placed) {
+        matchSlot.placed = true;
+        matchSlot.placedEntityId = dr.entityId;
+      } else {
+        misplaced.push({
+          entityId: dr.entityId, metaId: mid, name: dMeta.name,
+          x: px, y: py, width: dMeta.width, length: dMeta.length, isStreet: dMeta.isStreet
+        });
+      }
+    } else {
+      ownedByMeta[mid].stored++;
+    }
+  }
+
+  var placedB = 0, placedS = 0;
+  var unplacedByMeta = {};
+  var unplacedStreets = [];
+  var allRemainingBuildingSlots = [];
+  var groupMap = {};
+
+  for (var s = 0; s < slots.length; s++) {
+    var sl = slots[s];
+    if (sl.placed) {
+      if (sl.isStreet) placedS++; else placedB++;
+      continue;
+    }
+    if (!unplacedByMeta[sl.metaId]) unplacedByMeta[sl.metaId] = [];
+    unplacedByMeta[sl.metaId].push(sl);
+
+    if (sl.isStreet) {
+      unplacedStreets.push(sl);
+    } else {
+      allRemainingBuildingSlots.push(sl);
+      if (!groupMap[sl.metaId]) {
+        var own = ownedByMeta[sl.metaId] || { total: 0, placed: 0, stored: 0 };
+        groupMap[sl.metaId] = {
+          metaId: sl.metaId, name: sl.name, type: sl.type,
+          width: sl.width, length: sl.length,
+          totalPlanned: plannedCountByMeta[sl.metaId] || 1,
+          remaining: 0, storedInInv: own.stored,
+          menuLoc: PMD.findRcMenuLocation(sl.metaId, sl.type)
+        };
+      }
+      groupMap[sl.metaId].remaining++;
+    }
+  }
+
+  var remainingGroups = Object.values(groupMap);
+  remainingGroups.sort(function (a, b) {
+    var aHas = a.storedInInv > 0 ? 0 : 1, bHas = b.storedInInv > 0 ? 0 : 1;
+    if (aHas !== bHas) return aHas - bHas;
+    if (a.menuLoc.sortRank !== b.menuLoc.sortRank) return a.menuLoc.sortRank - b.menuLoc.sortRank;
+    var areaDiff = (b.width * b.length) - (a.width * a.length);
+    if (areaDiff !== 0) return areaDiff;
+    return a.name.localeCompare(b.name, 'cs');
+  });
+
+  if (PMD.rcSelectedMetaId && (!unplacedByMeta[PMD.rcSelectedMetaId] || unplacedByMeta[PMD.rcSelectedMetaId].length === 0)) {
+    PMD.rcSelectedMetaId = '';
+  }
+
+  PMD.rcEval = {
+    totalBuildings: totalB,
+    placedBuildings: placedB,
+    remainingBuildings: totalB - placedB,
+    totalStreets: totalS,
+    placedStreets: placedS,
+    remainingStreets: totalS - placedS,
+    ownedByMeta: ownedByMeta,
+    unplacedByMeta: unplacedByMeta,
+    remainingGroups: remainingGroups,
+    streetRuns: PMD.buildRcStreetRuns(unplacedStreets),
+    misplaced: misplaced,
+    allRemainingBuildingSlots: allRemainingBuildingSlots
+  };
+  return PMD.rcEval;
+};
+
+PMD.enterReconstructionMode = function (draftList) {
+  PMD.inReconstructionMode = true;
+  PMD.actualIsoGrid = 'reconstruction';
+  if (Array.isArray(draftList)) PMD.syncRcDraftFromList(draftList);
+  else PMD.ensureRcDraftSeeded();
+  PMD.loadRcPlanFromStorage();
+  PMD.evaluateRcLegoState();
+  if (typeof PMD.syncRcHammerBarButton === 'function') PMD.syncRcHammerBarButton();
+  if (PMD.rcLegoEnabled && document.getElementById('PmRcLegoBox')) {
+    if (typeof PMD.renderRcLegoBoxBody === 'function') PMD.renderRcLegoBoxBody();
+    if (typeof PMD.startRcLegoOverlay === 'function') PMD.startRcLegoOverlay();
+  }
+};
+
+PMD.exitReconstructionLegoMode = function () {
+  PMD.inReconstructionMode = false;
+  PMD.rcMenuSeenOnStage = false;
+  PMD.rcLegoEnabled = false;
+  PMD.rcDraft = {};
+  PMD.rcEval = null;
+  if (typeof PMD.stopRcLegoOverlay === 'function') PMD.stopRcLegoOverlay();
+  var box = document.getElementById('PmRcLegoBox');
+  if (box) box.remove();
+  if (globalThis.FH && FH.HammerBar && typeof FH.HammerBar.removeItem === 'function') {
+    FH.HammerBar.removeItem('PmRcLegoButton');
+  }
+};
+
+PMD.installRcModeHooks = function () {
+  if (PMD.rcHooksInstalled) return true;
+  if (!globalThis.FH || !FH.proxy || typeof FH.proxy.addHandler !== 'function') return false;
+
+  FH.proxy.addHandler('CityReconstructionService', 'getDraft', function (data) {
+    var list = (data && Array.isArray(data.responseData)) ? data.responseData : [];
+    PMD.enterReconstructionMode(list);
+  });
+
+  if (typeof FH.proxy.addRequestHandler === 'function') {
+    FH.proxy.addRequestHandler('CityReconstructionService', 'saveDraft', function (data) {
+      if (!PMD.inReconstructionMode) PMD.inReconstructionMode = true;
+      PMD.actualIsoGrid = 'reconstruction';
+      var changes = (data && Array.isArray(data.requestData) && Array.isArray(data.requestData[0])) ? data.requestData[0] : [];
+      PMD.applyRcSaveDraftPatch(changes);
+      PMD.evaluateRcLegoState();
+      if (typeof PMD.syncRcHammerBarButton === 'function') PMD.syncRcHammerBarButton();
+      if (PMD.rcLegoEnabled && typeof PMD.renderRcLegoBoxBody === 'function') PMD.renderRcLegoBoxBody();
+    });
+  }
+
+  var onLeaveCheck = function () {
+    if (PMD.inReconstructionMode) PMD.exitReconstructionLegoMode();
+  };
+
+  FH.proxy.addHandler('AutoAidService', 'getStates', onLeaveCheck);
+  FH.proxy.addHandler('AnnouncementsService', 'fetchAllAnnouncements', onLeaveCheck);
+  FH.proxy.addHandler('StartupService', 'getData', onLeaveCheck);
+  FH.proxy.addHandler('OtherPlayerService', 'visitPlayer', onLeaveCheck);
+  FH.proxy.addHandler('GuildBattlegroundService', 'getBattleground', onLeaveCheck);
+  FH.proxy.addHandler('GuildExpeditionService', 'getOverview', onLeaveCheck);
+  FH.proxy.addHandler('CityMapService', 'getCityMap', function (data) {
+    var gid = data && data.responseData && data.responseData.gridId;
+    if (gid && String(gid) !== 'reconstruction') onLeaveCheck();
+  });
+  FH.proxy.addHandler('CityMapService', 'getEntities', function (_data, postData) {
+    var reqs = Array.isArray(postData) ? postData : (postData ? [postData] : []);
+    var hasNonMain = reqs.length > 0 && reqs.every(function (r) {
+      return r && Array.isArray(r.requestData) && r.requestData[0] && r.requestData[0] !== 'main';
+    });
+    if (!hasNonMain) onLeaveCheck();
+  });
+  FH.proxy.addHandler('InventoryService', 'getGreatBuildings', function () {
+    if (!PMD.inReconstructionMode) return;
+    setTimeout(function () {
+      if (PMD.checkRcStarlingMenu() !== 1) onLeaveCheck();
+    }, 320);
+  });
+
+  if (typeof FH.proxy.addCustomHandler === 'function') {
+    FH.proxy.addCustomHandler('ActiveMapUpdated', function () {
+      if (FH.ActiveMap === 'reconstruction') {
+        if (!PMD.inReconstructionMode) PMD.enterReconstructionMode();
+        else if (typeof PMD.syncRcHammerBarButton === 'function') PMD.syncRcHammerBarButton();
+      } else if (FH.ActiveMap === 'main' || FH.ActiveMap === 'OtherPlayer' || FH.ActiveMap === 'gg' || FH.ActiveMap === 'gex') {
+        if (PMD.checkRcStarlingMenu() !== 1) onLeaveCheck();
+      }
+    });
+  }
+
+  PMD.rcHooksInstalled = true;
+  if ((FH.ActiveMap === 'reconstruction' || PMD.checkRcStarlingMenu() === 1) && !PMD.inReconstructionMode) {
+    PMD.enterReconstructionMode();
+  }
+  return true;
+};
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.rcBoxEventsBound = false;
+PMD.rcLastHeldKey = '';
+
+PMD.injectRcBoxStyles = function () {
+  if (document.getElementById('pm-rc-box-styles')) return;
+  var css = [
+    '#PmRcLegoButton.active { background: linear-gradient(180deg, #b45309, #78350f) !important; color: #fef3c7 !important; box-shadow: inset 0 0 0 1px #fbbf24 !important; }',
+    '#PmRcLegoBox { width: 390px; min-width: 320px; }',
+    '#PmRcLegoBoxBody { padding: 8px 10px; color: #f1f5f9; font-size: 12px; display: flex; flex-direction: column; gap: 7px; max-height: 68vh; overflow: hidden; }',
+    '.pm-rc-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }',
+    '.pm-rc-btn { background: linear-gradient(180deg, #334155, #1e293b); color: #f8fafc; border: 1px solid #64748b; border-radius: 5px; padding: 4px 9px; font-size: 11.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }',
+    '.pm-rc-btn:hover { filter: brightness(1.12); border-color: #94a3b8; }',
+    '.pm-rc-btn.is-gold { background: linear-gradient(180deg, #b45309, #78350f); border-color: #fbbf24; color: #fef3c7; }',
+    '.pm-rc-btn.is-danger { background: linear-gradient(180deg, #7f1d1d, #450a0a); border-color: #f87171; color: #fee2e2; }',
+    '.pm-rc-select, .pm-rc-search { background: rgba(15, 23, 42, 0.85); color: #f8fafc; border: 1px solid #475569; border-radius: 5px; padding: 4px 7px; font-size: 11.5px; }',
+    '.pm-rc-search { width: 100%; box-sizing: border-box; }',
+    '.pm-rc-progress-card { background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 7px; padding: 7px 9px; display: flex; flex-direction: column; gap: 5px; }',
+    '.pm-rc-prog-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 700; color: #fde68a; }',
+    '.pm-rc-bar-bg { height: 7px; background: rgba(51, 65, 85, 0.85); border-radius: 999px; overflow: hidden; }',
+    '.pm-rc-bar-fill { height: 100%; background: linear-gradient(90deg, #f59e0b, #10b981); transition: width 0.2s ease; }',
+    '.pm-rc-stats-row { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: #cbd5e1; }',
+    '.pm-rc-held { border-radius: 7px; padding: 6px 9px; font-size: 12px; font-weight: 700; border: 1px solid #475569; background: rgba(30, 41, 59, 0.85); color: #e2e8f0; line-height: 1.35; }',
+    '.pm-rc-held.is-holding { background: rgba(120, 53, 15, 0.75); border-color: #fbbf24; color: #fef3c7; }',
+    '.pm-rc-held.is-exact { background: rgba(6, 95, 70, 0.88); border-color: #34d399; color: #ecfdf5; box-shadow: 0 0 10px rgba(16, 185, 129, 0.45); }',
+    '.pm-rc-held.is-warn { background: rgba(127, 29, 29, 0.82); border-color: #f87171; color: #fee2e2; }',
+    '.pm-rc-pills { display: flex; flex-wrap: wrap; gap: 5px; }',
+    '.pm-rc-pill { background: rgba(30, 41, 59, 0.8); color: #cbd5e1; border: 1px solid #475569; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer; user-select: none; }',
+    '.pm-rc-pill.is-on { background: rgba(14, 116, 144, 0.75); color: #e0f2fe; border-color: #38bdf8; }',
+    '.pm-rc-misplaced { background: rgba(127, 29, 29, 0.55); border: 1px solid rgba(248, 113, 113, 0.6); border-radius: 6px; padding: 5px 8px; color: #fecaca; font-size: 11px; max-height: 62px; overflow-y: auto; }',
+    '.pm-rc-list-wrap { flex: 1 1 auto; min-height: 120px; max-height: 310px; overflow-y: auto; border: 1px solid rgba(71, 85, 105, 0.7); border-radius: 6px; background: rgba(15, 23, 42, 0.55); }',
+    '.pm-rc-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }',
+    '.pm-rc-table th { position: sticky; top: 0; background: #1e293b; color: #fde68a; text-align: left; padding: 5px 6px; font-size: 11px; border-bottom: 1px solid #475569; z-index: 1; }',
+    '.pm-rc-table td { padding: 4px 6px; border-bottom: 1px solid rgba(51, 65, 85, 0.5); vertical-align: middle; }',
+    '.pm-rc-row { cursor: pointer; }',
+    '.pm-rc-row:hover { background: rgba(251, 191, 36, 0.14); }',
+    '.pm-rc-row.is-selected { background: rgba(14, 165, 233, 0.25) !important; box-shadow: inset 3px 0 0 #38bdf8; }',
+    '.pm-rc-page-tag { display: inline-block; background: rgba(51, 65, 85, 0.9); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 4px; padding: 1px 5px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }',
+    '.pm-rc-page-tag.is-p1 { background: rgba(6, 95, 70, 0.85); color: #a7f3d0; border-color: #34d399; }',
+    '.pm-rc-empty { padding: 14px 10px; text-align: center; color: #cbd5e1; line-height: 1.45; }'
+  ].join('\n');
+  var st = document.createElement('style');
+  st.id = 'pm-rc-box-styles';
+  st.textContent = css;
+  (document.head || document.documentElement).appendChild(st);
+};
+
+PMD.syncRcHammerBarButton = function () {
+  if (!globalThis.FH || !FH.HammerBar) return;
+  if (!PMD.isReconstructionModeActive()) {
+    if (typeof FH.HammerBar.removeItem === 'function') FH.HammerBar.removeItem('PmRcLegoButton');
+    return;
+  }
+  var isActive = Boolean(PMD.rcLegoEnabled && document.getElementById('PmRcLegoBox'));
+  FH.HammerBar.setItem({
+    id: 'PmRcLegoButton',
+    maps: ['reconstruction'],
+    title: 'Chytrý Lego naváděč přestavby města podle planner.json',
+    content: '🏗️ Lego Plán',
+    class: isActive ? 'clickable active' : 'clickable',
+    onClick: function () { PMD.toggleRcLegoBox(); }
+  });
+};
+
+PMD.openRcLegoBox = function () {
+  if (!PMD.isReconstructionModeActive()) {
+    PMD.exitReconstructionLegoMode();
+    return false;
+  }
+  PMD.injectRcBoxStyles();
+  if (typeof PMD.injectRcOverlayStyles === 'function') PMD.injectRcOverlayStyles();
+
+  PMD.rcLegoEnabled = true;
+  PMD.loadRcPlanFromStorage();
+  PMD.evaluateRcLegoState();
+
+  if (!document.getElementById('PmRcLegoBox')) {
+    FH.HTML.Box({
+      id: 'PmRcLegoBox',
+      title: '🏗️ Lego přestavba města',
+      auto_close: true,
+      dragdrop: true,
+      minimize: true,
+      resize: true,
+      active_maps: 'reconstruction'
+    });
+  }
+
+  PMD.syncRcHammerBarButton();
+  PMD.renderRcLegoBoxBody();
+  PMD.refreshRcFhPlanDropdown();
+  if (typeof PMD.startRcLegoOverlay === 'function') PMD.startRcLegoOverlay();
+  return true;
+};
+
+PMD.closeRcLegoBox = function () {
+  PMD.rcLegoEnabled = false;
+  if (typeof PMD.stopRcLegoOverlay === 'function') PMD.stopRcLegoOverlay();
+  if (document.getElementById('PmRcLegoBox')) {
+    if (globalThis.FH && FH.HTML && typeof FH.HTML.CloseOpenBox === 'function') FH.HTML.CloseOpenBox('PmRcLegoBox');
+    else document.getElementById('PmRcLegoBox').remove();
+  }
+  PMD.syncRcHammerBarButton();
+};
+
+PMD.toggleRcLegoBox = function () {
+  if (!PMD.isReconstructionModeActive()) {
+    PMD.exitReconstructionLegoMode();
+    return false;
+  }
+  if (PMD.rcLegoEnabled && document.getElementById('PmRcLegoBox')) {
+    PMD.closeRcLegoBox();
+    return false;
+  }
+  return PMD.openRcLegoBox();
+};
+
+PMD.refreshRcFhPlanDropdown = function () {
+  if (!globalThis.FH || !FH.Main || typeof FH.Main.sendExtMessage !== 'function') return;
+  FH.Main.sendExtMessage({ type: 'Planner.getPlanList' }).then(function (plans) {
+    PMD.rcFhPlansCache = Array.isArray(plans) ? plans : [];
+    var sel = document.getElementById('pm-rc-fhplan-select');
+    if (!sel) return;
+    if (PMD.rcFhPlansCache.length === 0) {
+      sel.style.display = 'none';
+      return;
+    }
+    var esc = PMD.escapeHtml || function (v) { return String(v || '').replace(/[&<>"']/g, ''); };
+    var opts = ['<option value="">📥 Nebo plán z Hammeru…</option>'];
+    for (var i = 0; i < PMD.rcFhPlansCache.length; i++) {
+      var p = PMD.rcFhPlansCache[i];
+      opts.push('<option value="' + esc(p.id) + '">' + esc(p.name || ('Plán #' + p.id)) + '</option>');
+    }
+    sel.innerHTML = opts.join('');
+    sel.style.display = '';
+  }).catch(function () {});
+};
+
+PMD.buildRcHeldBannerInfo = function (held) {
+  if (!PMD.rcPlan || !PMD.rcEval) {
+    return { cls: '', html: '📂 Nahraj soubor <b>planner.json</b> tlačítkem výše (nebo ho sem přetáhni myší).' };
+  }
+  var esc = PMD.escapeHtml || function (v) { return String(v || ''); };
+  var ev = PMD.rcEval;
+
+  if (held) {
+    var slots = ev.unplacedByMeta[held.metaId] || [];
+    if (slots.length === 0) {
+      return {
+        cls: 'is-warn',
+        html: '⚠️ Držíš <b>' + esc(held.name) + '</b> — v plánu už pro tuto budovu není žádné volné místo (ulož ji do skladu)!'
+      };
+    }
+    var exact = false;
+    for (var i = 0; i < slots.length; i++) {
+      if (held.tileX === slots[i].x && held.tileY === slots[i].y) { exact = true; break; }
+    }
+    if (exact) {
+      return {
+        cls: 'is-exact',
+        html: '✅ <b>PŘESNĚ NA MÍSTĚ [' + held.tileX + ', ' + held.tileY + ']</b> — KLIKNI PRO POLOŽENÍ! (' + esc(held.name) + ', zbývá ' + slots.length + '×)'
+      };
+    }
+    var first = slots[0];
+    return {
+      cls: 'is-holding',
+      html: '🖐️ Držíš: <b>' + esc(held.name) + '</b> (' + held.length + '×' + held.width + ') • zbývá <b>' + slots.length + '×</b> — táhni do terče 🎯 [' + first.x + ', ' + first.y + ']'
+    };
+  }
+
+  if (ev.remainingBuildings === 0 && ev.remainingStreets === 0 && ev.misplaced.length === 0) {
+    return { cls: 'is-exact', html: '🎉 <b>Celé město je 100% poskládané podle plánu!</b> Zkontroluj a vlevo potvrď změny.' };
+  }
+  if (PMD.rcSelectedMetaId && ev.unplacedByMeta[PMD.rcSelectedMetaId]) {
+    var selList = ev.unplacedByMeta[PMD.rcSelectedMetaId];
+    return {
+      cls: 'is-holding',
+      html: '🎯 Vybráno: <b>' + esc(selList[0].name) + '</b> (zbývá ' + selList.length + '×) — vezmi ji vlevo tlačítkem <b>[Stavba]</b>.'
+    };
+  }
+  return {
+    cls: '',
+    html: '💡 Klikni vlevo v <b>Nabídce rekonstrukce</b> na <b>[Stavba]</b> u libovolné budovy — na mapě se okamžitě rozsvítí její přesné místo 🎯.'
+  };
+};
+
+PMD.updateRcHeldBanner = function (held) {
+  var key = held ? (held.metaId + '|' + held.tileX + '|' + held.tileY) : ('none|' + PMD.rcSelectedMetaId + '|' + (PMD.rcPlan ? '1' : '0'));
+  if (key === PMD.rcLastHeldKey) return;
+  PMD.rcLastHeldKey = key;
+  var el = document.getElementById('pm-rc-held-banner');
+  if (!el) return;
+  var info = PMD.buildRcHeldBannerInfo(held);
+  el.className = 'pm-rc-held' + (info.cls ? (' ' + info.cls) : '');
+  el.innerHTML = info.html;
+};
+
+PMD.renderRcLegoBoxBody = function () {
+  var body = document.getElementById('PmRcLegoBoxBody');
+  if (!body) return;
+  var esc = PMD.escapeHtml || function (v) {
+    return String(v === null || v === undefined ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  };
+
+  var prevWrap = body.querySelector('.pm-rc-list-wrap');
+  var prevScroll = prevWrap ? prevWrap.scrollTop : 0;
+  var hadSearchFocus = (document.activeElement && document.activeElement.id === 'pm-rc-search-input');
+  var selStart = hadSearchFocus ? document.activeElement.selectionStart : 0;
+
+  var ev = PMD.rcEval || PMD.evaluateRcLegoState();
+  var html = [];
+
+  html.push('<div class="pm-rc-toolbar">');
+  html.push('<label class="pm-rc-btn is-gold">📂 Načíst planner.json<input type="file" id="pm-rc-file-input" accept=".json,application/json" style="display:none" /></label>');
+  html.push('<select id="pm-rc-fhplan-select" class="pm-rc-select" style="display:none"></select>');
+  if (PMD.rcPlan) {
+    html.push('<button type="button" id="pm-rc-clear-btn" class="pm-rc-btn is-danger" title="Odebrat načtený plán">🗑️ Smazat</button>');
+  }
+  html.push('</div>');
+
+  var heldNow = (typeof PMD.getRcHeldEntity === 'function') ? PMD.getRcHeldEntity() : null;
+  var banner = PMD.buildRcHeldBannerInfo(heldNow);
+  PMD.rcLastHeldKey = '';
+  html.push('<div id="pm-rc-held-banner" class="pm-rc-held' + (banner.cls ? (' ' + banner.cls) : '') + '">' + banner.html + '</div>');
+
+  if (!PMD.rcPlan || !ev) {
+    html.push('<div class="pm-rc-empty">Nemáš načtený žádný plán přestavby.<br>Klikni na <b>📂 Načíst planner.json</b> a vyber exportovaný <code>.json</code> z plánovače města.</div>');
+    body.innerHTML = html.join('');
+    PMD.refreshRcFhPlanDropdown();
+    return;
+  }
+
+  var totalAll = Math.max(1, ev.totalBuildings + ev.totalStreets);
+  var doneAll = ev.placedBuildings + ev.placedStreets;
+  var pct = Math.min(100, Math.round((doneAll * 100) / totalAll));
+
+  html.push('<div class="pm-rc-progress-card">');
+  html.push('<div class="pm-rc-prog-top"><span>📋 ' + esc(PMD.rcPlan.name) + '</span><span>' + pct + ' % (' + doneAll + ' / ' + (ev.totalBuildings + ev.totalStreets) + ')</span></div>');
+  html.push('<div class="pm-rc-bar-bg"><div class="pm-rc-bar-fill" style="width:' + pct + '%"></div></div>');
+  html.push('<div class="pm-rc-stats-row">');
+  html.push('<span>🏛️ Budovy: <b>' + ev.placedBuildings + '/' + ev.totalBuildings + '</b> (zbývá ' + ev.remainingBuildings + ')</span>');
+  html.push('<span>🛣️ Cesty: <b>' + ev.placedStreets + '/' + ev.totalStreets + '</b> (' + ev.streetRuns.length + ' pásů)</span>');
+  if (ev.misplaced.length > 0) html.push('<span style="color:#fca5a5">⚠️ Mimo plán: <b>' + ev.misplaced.length + '</b></span>');
+  html.push('</div></div>');
+
+  html.push('<div class="pm-rc-pills">');
+  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.autoNext ? ' is-on' : '') + '" data-rc-opt="autoNext" title="Když nic nedržíš na myši, ukazuje terč pro první budovu ze seznamu">🎯 Auto-další</span>');
+  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.showStreets ? ' is-on' : '') + '" data-rc-opt="showStreets" title="Trvale zvýraznit rovné pásy zbývajících cest (' + ev.streetRuns.length + '×)">🛣️ Pásy cest (' + ev.streetRuns.length + ')</span>');
+  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.showGhosts ? ' is-on' : '') + '" data-rc-opt="showGhosts" title="Jemně vykreslit půdorysy všech zbývajících budov na mapě">👻 Obrysy všech</span>');
+  html.push('</div>');
+
+  if (ev.misplaced.length > 0) {
+    var misNames = [];
+    for (var m = 0; m < Math.min(5, ev.misplaced.length); m++) {
+      var ms = ev.misplaced[m];
+      misNames.push(esc(ms.name) + ' [' + ms.x + ',' + ms.y + ']');
+    }
+    html.push('<div class="pm-rc-misplaced">⚠️ <b>Stojí mimo plán (' + ev.misplaced.length + '× — ulož nebo přesuň):</b> ' + misNames.join(', ') + (ev.misplaced.length > 5 ? '…' : '') + '</div>');
+  }
+
+  html.push('<input type="text" id="pm-rc-search-input" class="pm-rc-search" placeholder="🔍 Hledat zbývající budovu nebo rozměr (např. 4x6)…" value="' + esc(PMD.rcViewOpts.search) + '" />');
+
+  var q = String(PMD.rcViewOpts.search || '').trim().toLowerCase();
+  var rows = [];
+  for (var g = 0; g < ev.remainingGroups.length; g++) {
+    var grp = ev.remainingGroups[g];
+    var sizeStr = grp.width + 'x' + grp.length;
+    var sizeAlt = grp.length + 'x' + grp.width;
+    if (q && grp.name.toLowerCase().indexOf(q) === -1 && sizeStr.indexOf(q) === -1 && sizeAlt.indexOf(q) === -1) continue;
+
+    var loc = grp.menuLoc;
+    var locHtml = loc.page
+      ? ('<span class="pm-rc-page-tag' + (loc.page === 1 ? ' is-p1' : '') + '" title="' + esc(loc.tabLabel) + ' — strana ' + loc.page + ', pozice ' + loc.slot + '">' + esc(loc.tabLabel.split(' ')[0]) + ' str.' + loc.page + ' #' + loc.slot + '</span>')
+      : ('<span class="pm-rc-page-tag">' + (grp.storedInInv > 0 ? ('Sklad ' + grp.storedInInv + '×') : 'Na mapě / chybí') + '</span>');
+
+    var isSel = (PMD.rcSelectedMetaId === grp.metaId);
+    rows.push(
+      '<tr class="pm-rc-row' + (isSel ? ' is-selected' : '') + '" data-rc-meta="' + esc(grp.metaId) + '">' +
+      '<td><b>' + esc(grp.name) + '</b></td>' +
+      '<td style="white-space:nowrap;text-align:center"><b>' + grp.remaining + '×</b></td>' +
+      '<td style="white-space:nowrap;color:#cbd5e1">' + grp.length + '×' + grp.width + '</td>' +
+      '<td style="text-align:right">' + locHtml + '</td>' +
+      '</tr>'
+    );
+  }
+
+  html.push('<div class="pm-rc-list-wrap">');
+  if (rows.length > 0) {
+    html.push('<table class="pm-rc-table"><thead><tr><th>Zbývající budova</th><th style="text-align:center">Kusů</th><th>Rozměr</th><th style="text-align:right">V nabídce</th></tr></thead><tbody>');
+    html.push(rows.join(''));
+    html.push('</tbody></table>');
+  } else {
+    html.push('<div class="pm-rc-empty">' + (ev.remainingBuildings === 0 ? '✅ Všechny budovy (mimo cest) jsou umístěné!' : 'Žádná budova neodpovídá filtru.') + '</div>');
+  }
+  html.push('</div>');
+
+  body.innerHTML = html.join('');
+  var newWrap = body.querySelector('.pm-rc-list-wrap');
+  if (newWrap && prevScroll > 0) newWrap.scrollTop = prevScroll;
+  if (hadSearchFocus) {
+    var inp = document.getElementById('pm-rc-search-input');
+    if (inp) { inp.focus(); try { inp.setSelectionRange(selStart, selStart); } catch (e) {} }
+  }
+  PMD.refreshRcFhPlanDropdown();
+};
+
+PMD.handleRcFileObject = function (file) {
+  if (!file || !PMD.isReconstructionModeActive()) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    try {
+      var parsed = JSON.parse(String(reader.result || ''));
+      var cleanName = String(file.name || 'planner.json').replace(/\.json$/i, '');
+      var res = PMD.parseRcPlannerJson(parsed, cleanName);
+      if (!res.ok) {
+        if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
+          FH.HTML.ShowToastMsg({ head: '⚠️ Chyba plánu', text: res.error, type: 'error', hideAfter: 4500 });
+        }
+        return;
+      }
+      PMD.rcSelectedMetaId = '';
+      PMD.setRcPlan(res.plan, true);
+      if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
+        FH.HTML.ShowToastMsg({ head: '🏗️ Plán načten', text: res.plan.name + ' (' + res.plan.entries.length + ' položek)', type: 'success', hideAfter: 3000 });
+      }
+    } catch (err) {
+      if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
+        FH.HTML.ShowToastMsg({ head: '⚠️ Neplatný JSON', text: 'Soubor nelze přečíst jako JSON.', type: 'error', hideAfter: 4000 });
+      }
+    }
+  };
+  reader.readAsText(file, 'utf-8');
+};
+
+PMD.bindRcBoxEvents = function () {
+  if (PMD.rcBoxEventsBound || !globalThis.jQuery) return false;
+
+  $(document).on('change.pmRcLego', '#pm-rc-file-input', function () {
+    var f = this.files && this.files[0];
+    if (f) PMD.handleRcFileObject(f);
+    this.value = '';
+  });
+
+  $(document).on('change.pmRcLego', '#pm-rc-fhplan-select', function () {
+    var pid = $(this).val();
+    var pname = $(this).find('option:selected').text();
+    if (pid) PMD.loadRcPlanFromFhDb(pid, pname);
+  });
+
+  $(document).on('click.pmRcLego', '#pm-rc-clear-btn', function () {
+    PMD.clearRcPlan();
+  });
+
+  $(document).on('click.pmRcLego', '#PmRcLegoBox .pm-rc-pill[data-rc-opt]', function () {
+    var opt = $(this).attr('data-rc-opt');
+    if (opt && Object.prototype.hasOwnProperty.call(PMD.rcViewOpts, opt)) {
+      PMD.rcViewOpts[opt] = !PMD.rcViewOpts[opt];
+      PMD.renderRcLegoBoxBody();
+    }
+  });
+
+  $(document).on('input.pmRcLego', '#pm-rc-search-input', function () {
+    PMD.rcViewOpts.search = $(this).val() || '';
+    PMD.renderRcLegoBoxBody();
+  });
+
+  $(document).on('click.pmRcLego', '#PmRcLegoBox .pm-rc-row[data-rc-meta]', function () {
+    var mid = $(this).attr('data-rc-meta') || '';
+    PMD.rcSelectedMetaId = (PMD.rcSelectedMetaId === mid) ? '' : mid;
+    PMD.renderRcLegoBoxBody();
+  });
+
+  $(document).on('dragover.pmRcLego', '#PmRcLegoBox', function (e) {
+    e.preventDefault();
+  });
+
+  $(document).on('drop.pmRcLego', '#PmRcLegoBox', function (e) {
+    e.preventDefault();
+    var dt = e.originalEvent && e.originalEvent.dataTransfer;
+    if (dt && dt.files && dt.files[0]) PMD.handleRcFileObject(dt.files[0]);
+  });
+
+  $(document).on('click.pmRcLego', '#PmRcLegoBox .window-close', function () {
+    PMD.rcLegoEnabled = false;
+    if (typeof PMD.stopRcLegoOverlay === 'function') PMD.stopRcLegoOverlay();
+    setTimeout(function () { PMD.syncRcHammerBarButton(); }, 250);
+  });
+
+  PMD.rcBoxEventsBound = true;
+  return true;
+};
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.rcOverlayRaf = null;
+PMD.rcPinPool = [];
+PMD.rcSvgPool = [];
+
+PMD.injectRcOverlayStyles = function () {
+  if (document.getElementById('pm-rc-overlay-styles')) return;
+  var css = [
+    '#pm-rc-lego-layer { position: fixed; z-index: 100; pointer-events: none; overflow: hidden; }',
+    '#pm-rc-lego-layer .pm-rc-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }',
+    '#pm-rc-lego-layer .pm-rc-poly-ghost { fill: rgba(148, 163, 184, 0.08); stroke: rgba(226, 232, 240, 0.35); stroke-width: 1.4; stroke-dasharray: 4 4; }',
+    '#pm-rc-lego-layer .pm-rc-poly-mis { fill: rgba(239, 68, 68, 0.16); stroke: #f87171; stroke-width: 2.4; stroke-dasharray: 6 4; }',
+    '#pm-rc-lego-layer .pm-rc-poly-street { fill: rgba(56, 189, 248, 0.22); stroke: #38bdf8; stroke-width: 3; stroke-linejoin: round; stroke-dasharray: 7 4; filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.75)); animation: pmCtDash 1.1s linear infinite; }',
+    '#pm-rc-lego-layer .pm-rc-poly-glow { fill: rgba(251, 191, 36, 0.17); stroke: rgba(245, 158, 11, 0.6); stroke-width: 7; stroke-linejoin: round; filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.85)); }',
+    '#pm-rc-lego-layer .pm-rc-poly-target { fill: rgba(254, 240, 138, 0.2); stroke: #fef08a; stroke-width: 2.7; stroke-linejoin: round; stroke-dasharray: 8 4; animation: pmCtDash 1.1s linear infinite; }',
+    '#pm-rc-lego-layer .pm-rc-poly-glow.is-exact { fill: rgba(16, 185, 129, 0.28); stroke: rgba(16, 185, 129, 0.82); stroke-width: 8; filter: drop-shadow(0 0 12px rgba(16, 185, 129, 0.95)); }',
+    '#pm-rc-lego-layer .pm-rc-poly-target.is-exact, #pm-rc-lego-layer .pm-rc-poly-street.is-exact { fill: rgba(167, 243, 208, 0.32); stroke: #6ee7b7; stroke-width: 3.2; stroke-dasharray: none; animation: none; }',
+    '#pm-rc-lego-layer .pm-rc-ring { fill: rgba(239, 68, 68, 0.18); stroke: #ef4444; stroke-width: 2.5; transform-box: fill-box; transform-origin: center; animation: pmCtPulse 1.2s ease-in-out infinite; }',
+    '#pm-rc-lego-layer .pm-rc-ring.is-exact { fill: rgba(16, 185, 129, 0.32); stroke: #34d399; stroke-width: 3; }',
+    '#pm-rc-lego-layer .pm-rc-pin { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; }',
+    '#pm-rc-lego-layer .pm-rc-badge { background: linear-gradient(180deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94)); color: #fef3c7; border: 1.5px solid #fbbf24; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 800; white-space: nowrap; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7), 0 0 10px rgba(251, 191, 36, 0.45); }',
+    '#pm-rc-lego-layer .pm-rc-badge.is-exact { background: linear-gradient(180deg, rgba(6, 95, 70, 0.97), rgba(4, 120, 87, 0.97)); color: #ecfdf5; border-color: #6ee7b7; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.75), 0 0 14px rgba(16, 185, 129, 0.8); }',
+    '#pm-rc-lego-layer .pm-rc-badge.is-street { border-color: #38bdf8; color: #e0f2fe; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7), 0 0 10px rgba(56, 189, 248, 0.45); }',
+    '#pm-rc-lego-layer .pm-rc-badge.is-mis { background: rgba(127, 29, 29, 0.94); border-color: #f87171; color: #fee2e2; font-size: 11px; padding: 2px 8px; }',
+    '#pm-rc-lego-layer .pm-rc-icon { font-size: 22px; line-height: 1; filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.85)); animation: pmCtBounce 1.1s ease-in-out infinite; }',
+    '#pm-rc-lego-layer .pm-rc-edge { position: absolute; transform: translate(-50%, -50%); background: linear-gradient(180deg, rgba(120, 53, 15, 0.96), rgba(69, 26, 3, 0.96)); color: #fef3c7; border: 2px solid #fbbf24; border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 800; white-space: nowrap; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.75), 0 0 14px rgba(251, 191, 36, 0.55); display: inline-flex; align-items: center; gap: 7px; }',
+    '#pm-rc-lego-layer .pm-rc-arrow { display: inline-block; font-size: 16px; line-height: 1; color: #fde047; }'
+  ].join('\n');
+  var st = document.createElement('style');
+  st.id = 'pm-rc-overlay-styles';
+  st.textContent = css;
+  (document.head || document.documentElement).appendChild(st);
+};
+
+PMD.getRcHeldEntity = function () {
+  var modes = (globalThis.FH && FH.game && Array.isArray(FH.game.dragModes)) ? FH.game.dragModes : [];
+  for (var i = modes.length - 1; i >= 0; i--) {
+    try {
+      var ent = modes[i] && modes[i]._selectedEntity;
+      if (!ent) continue;
+      var eid = typeof ent.get_id === 'function' ? ent.get_id() : ent.id;
+      var pos = typeof ent.get_tilePosition === 'function' ? ent.get_tilePosition() : ent.tilePosition;
+      var raw = (globalThis.FH && FH.Main && FH.Main.CityMapData) ? FH.Main.CityMapData[eid] : null;
+      if (!raw || !raw.cityentity_id) continue;
+      var fb = (PMD.rcPlan && PMD.rcPlan.fallbackMeta) || {};
+      var meta = PMD.resolveRcEntityMeta(raw.cityentity_id, fb);
+      return {
+        entityId: eid,
+        metaId: meta.id,
+        name: meta.name,
+        type: meta.type,
+        isStreet: meta.isStreet,
+        width: meta.width,
+        length: meta.length,
+        tileX: (pos && pos.x !== undefined) ? Math.round(Number(pos.x)) : null,
+        tileY: (pos && pos.y !== undefined) ? Math.round(Number(pos.y)) : null
+      };
+    } catch (e) {}
+  }
+  return null;
+};
+
+PMD.ensureRcLegoLayer = function () {
+  var layer = document.getElementById('pm-rc-lego-layer');
+  if (layer) return layer;
+  layer = document.createElement('div');
+  layer.id = 'pm-rc-lego-layer';
+  layer.innerHTML = [
+    '<svg class="pm-rc-svg" xmlns="http://www.w3.org/2000/svg"><g class="pm-rc-svg-root"></g></svg>',
+    '<div class="pm-rc-pins"></div>',
+    '<div class="pm-rc-edge" style="display:none"><span>🎯</span><span class="pm-rc-edge-lbl"></span><span class="pm-rc-arrow">➤</span></div>'
+  ].join('');
+  PMD.rcPinPool = [];
+  PMD.rcSvgPool = [];
+  var host = document.getElementById('container');
+  if (host && host.parentNode) host.parentNode.insertBefore(layer, host.nextSibling);
+  else document.body.appendChild(layer);
+  return layer;
+};
+
+PMD.stopRcLegoOverlay = function () {
+  if (PMD.rcOverlayRaf) {
+    cancelAnimationFrame(PMD.rcOverlayRaf);
+    PMD.rcOverlayRaf = null;
+  }
+  PMD.rcPinPool = [];
+  PMD.rcSvgPool = [];
+  var layer = document.getElementById('pm-rc-lego-layer');
+  if (layer) layer.remove();
+};
+
+PMD.startRcLegoOverlay = function () {
+  if (!PMD.rcLegoEnabled || !PMD.isReconstructionModeActive()) return;
+  if (!PMD.rcOverlayRaf) PMD.rcOverlayRaf = requestAnimationFrame(PMD.renderRcLegoFrame);
+};
+
+PMD.getRcSvgNode = function (root, idx, tag) {
+  var existing = PMD.rcSvgPool[idx];
+  if (existing && existing.tag === tag) {
+    existing.el.style.display = '';
+    return existing.el;
+  }
+  var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  if (existing && existing.el && existing.el.parentNode === root) {
+    root.replaceChild(el, existing.el);
+  } else {
+    root.appendChild(el);
+  }
+  PMD.rcSvgPool[idx] = { tag: tag, el: el };
+  return el;
+};
+
+PMD.getRcPinNode = function (pinsHost, idx) {
+  var p = PMD.rcPinPool[idx];
+  if (p) {
+    p.root.style.display = 'flex';
+    return p;
+  }
+  var root = document.createElement('div');
+  root.className = 'pm-rc-pin';
+  var badge = document.createElement('div');
+  badge.className = 'pm-rc-badge';
+  var icon = document.createElement('div');
+  icon.className = 'pm-rc-icon';
+  root.appendChild(badge);
+  root.appendChild(icon);
+  pinsHost.appendChild(root);
+  p = { root: root, badge: badge, icon: icon };
+  PMD.rcPinPool[idx] = p;
+  return p;
+};
+
+PMD.polyPointsIso = function (basis, x, y, w, l) {
+  var p00 = basis.project(x, y);
+  var p10 = basis.project(x + w, y);
+  var p11 = basis.project(x + w, y + l);
+  var p01 = basis.project(x, y + l);
+  var pc = basis.project(x + w * 0.5, y + l * 0.5);
+  return {
+    pts: p00.x.toFixed(1) + ',' + p00.y.toFixed(1) + ' ' + p10.x.toFixed(1) + ',' + p10.y.toFixed(1) + ' ' +
+         p11.x.toFixed(1) + ',' + p11.y.toFixed(1) + ' ' + p01.x.toFixed(1) + ',' + p01.y.toFixed(1),
+    cx: pc.x,
+    cy: pc.y,
+    spanY: Math.abs(p11.y - p00.y),
+    diag: Math.hypot(p10.x - p01.x, p11.y - p00.y)
+  };
+};
+
+PMD.isRcPointOccluded = function (cx, cy, rect) {
+  if (cx < 245 && cy > rect.height - 545) return true;
+  var box = document.getElementById('PmRcLegoBox');
+  if (box && box.style.display !== 'none' && typeof box.getBoundingClientRect === 'function') {
+    var br = box.getBoundingClientRect();
+    if (br.width > 40 && br.height > 40) {
+      var lx = br.left - rect.left, rx = br.right - rect.left, ty = br.top - rect.top, by = br.bottom - rect.top;
+      if (cx >= lx - 10 && cx <= rx + 10 && cy >= ty - 10 && cy <= by + 10) return true;
+    }
+  }
+  return false;
+};
+
+PMD.renderRcLegoFrame = function () {
+  if (!PMD.rcLegoEnabled || !PMD.isReconstructionModeActive() || !document.getElementById('PmRcLegoBox')) {
+    PMD.rcOverlayRaf = null;
+    if (!PMD.isReconstructionModeActive()) {
+      PMD.exitReconstructionLegoMode();
+    } else {
+      PMD.rcLegoEnabled = false;
+      PMD.stopRcLegoOverlay();
+      if (typeof PMD.syncRcHammerBarButton === 'function') PMD.syncRcHammerBarButton();
+    }
+    return;
+  }
+
+  var held = PMD.getRcHeldEntity();
+  if (typeof PMD.updateRcHeldBanner === 'function') PMD.updateRcHeldBanner(held);
+
+  var layer = PMD.ensureRcLegoLayer();
+  var ev = PMD.rcEval || PMD.evaluateRcLegoState();
+  var canvas = document.querySelector('#openfl-content canvas');
+  var rect = canvas ? canvas.getBoundingClientRect() : null;
+  var scene = (ev && rect && !PMD.isGameModalOpen()) ? PMD.getActiveIsoScene() : null;
+  var basis = scene ? PMD.computeIsoBasis(scene, rect) : null;
+
+  if (!ev || !basis) {
+    layer.style.display = 'none';
+    PMD.rcOverlayRaf = requestAnimationFrame(PMD.renderRcLegoFrame);
+    return;
+  }
+
+  layer.style.display = 'block';
+  layer.style.left = rect.left + 'px';
+  layer.style.top = rect.top + 'px';
+  layer.style.width = rect.width + 'px';
+  layer.style.height = rect.height + 'px';
+
+  var svgRoot = layer.querySelector('.pm-rc-svg-root');
+  var pinsHost = layer.querySelector('.pm-rc-pins');
+  var edgeEl = layer.querySelector('.pm-rc-edge');
+  var svgIdx = 0, pinIdx = 0;
+
+  var inView = function (x, y) {
+    return x >= -80 && x <= rect.width + 80 && y >= -80 && y <= rect.height + 80;
+  };
+
+  if (PMD.rcViewOpts.showGhosts && !(held && held.isStreet)) {
+    var ghosts = ev.allRemainingBuildingSlots;
+    for (var g = 0; g < ghosts.length; g++) {
+      var gs = ghosts[g];
+      var gp = PMD.polyPointsIso(basis, gs.x, gs.y, gs.width, gs.length);
+      if (!inView(gp.cx, gp.cy)) continue;
+      var gEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
+      gEl.setAttribute('class', 'pm-rc-poly-ghost');
+      gEl.setAttribute('points', gp.pts);
+    }
+  }
+
+  var misLabels = 0;
+  for (var m = 0; m < ev.misplaced.length; m++) {
+    var ms = ev.misplaced[m];
+    if (held && held.entityId === ms.entityId) continue;
+    var mp = PMD.polyPointsIso(basis, ms.x, ms.y, ms.width, ms.length);
+    if (!inView(mp.cx, mp.cy)) continue;
+    var mEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
+    mEl.setAttribute('class', 'pm-rc-poly-mis');
+    mEl.setAttribute('points', mp.pts);
+    if (misLabels < 6 && !ms.isStreet) {
+      misLabels++;
+      var mPin = PMD.getRcPinNode(pinsHost, pinIdx++);
+      mPin.root.style.left = mp.cx.toFixed(1) + 'px';
+      mPin.root.style.top = (mp.cy - 10).toFixed(1) + 'px';
+      mPin.badge.className = 'pm-rc-badge is-mis';
+      mPin.badge.textContent = '⚠️ Mimo plán: ' + ms.name;
+      mPin.icon.textContent = '';
+    }
+  }
+
+  var arrowCandidates = [];
+  var anyTargetVisibleUncovered = false;
+  var arrowLabel = '';
+
+  var showStreetMode = Boolean((held && held.isStreet) || PMD.rcViewOpts.showStreets);
+  if (showStreetMode && ev.streetRuns.length > 0) {
+    for (var r = 0; r < ev.streetRuns.length; r++) {
+      var run = ev.streetRuns[r];
+      if (held && held.isStreet && run.metaId !== held.metaId) continue;
+      var rp = PMD.polyPointsIso(basis, run.x1, run.y1, run.width, run.length);
+      arrowCandidates.push({ cx: rp.cx, cy: rp.cy });
+      if (!arrowLabel) arrowLabel = '🛣️ ' + run.name + ' (' + ev.streetRuns.length + ' pásů)';
+
+      var onStrip = Boolean(
+        held && held.isStreet && held.metaId === run.metaId &&
+        held.tileX !== null && held.tileY !== null &&
+        held.tileX >= run.x1 && held.tileX <= run.x2 &&
+        held.tileY >= run.y1 && held.tileY <= run.y2
+      );
+
+      if (inView(rp.cx, rp.cy) || inView(basis.project(run.x1 + 0.5, run.y1 + 0.5).x, basis.project(run.x1 + 0.5, run.y1 + 0.5).y)) {
+        if (rp.cx >= 40 && rp.cx <= rect.width - 55 && rp.cy >= 55 && rp.cy <= rect.height - 45 && !PMD.isRcPointOccluded(rp.cx, rp.cy, rect)) {
+          anyTargetVisibleUncovered = true;
+        }
+        var sEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
+        sEl.setAttribute('class', 'pm-rc-poly-street' + (onStrip ? ' is-exact' : ''));
+        sEl.setAttribute('points', rp.pts);
+
+        var pStart = basis.project(run.x1 + 0.5, run.y1 + 0.5);
+        if (inView(pStart.x, pStart.y)) {
+          var sp = PMD.getRcPinNode(pinsHost, pinIdx++);
+          sp.root.style.left = pStart.x.toFixed(1) + 'px';
+          sp.root.style.top = (pStart.y - 12).toFixed(1) + 'px';
+          sp.badge.className = 'pm-rc-badge ' + (onStrip ? 'is-exact' : 'is-street');
+          sp.badge.textContent = run.count > 1
+            ? ((onStrip ? '✅ Pás ' : '🛣️ Od ') + '[' + run.x1 + ',' + run.y1 + '] ➔ [' + run.x2 + ',' + run.y2 + '] (' + run.count + '×)')
+            : ('🛣️ [' + run.x1 + ',' + run.y1 + ']');
+          sp.icon.textContent = onStrip ? '✅' : '🎯';
+        }
+        if (run.count > 2) {
+          var pEnd = basis.project(run.x2 + 0.5, run.y2 + 0.5);
+          if (inView(pEnd.x, pEnd.y)) {
+            var ep = PMD.getRcPinNode(pinsHost, pinIdx++);
+            ep.root.style.left = pEnd.x.toFixed(1) + 'px';
+            ep.root.style.top = (pEnd.y - 10).toFixed(1) + 'px';
+            ep.badge.className = 'pm-rc-badge ' + (onStrip ? 'is-exact' : 'is-street');
+            ep.badge.textContent = '🏁 Konec [' + run.x2 + ',' + run.y2 + ']';
+            ep.icon.textContent = '';
+          }
+        }
+      }
+    }
+  }
+
+  var activeMetaId = '';
+  if (held && !held.isStreet) activeMetaId = held.metaId;
+  else if (!held && PMD.rcSelectedMetaId) activeMetaId = PMD.rcSelectedMetaId;
+  else if (!held && PMD.rcViewOpts.autoNext && !PMD.rcViewOpts.showStreets && ev.remainingGroups.length > 0) {
+    activeMetaId = ev.remainingGroups[0].metaId;
+  }
+
+  if (activeMetaId && ev.unplacedByMeta[activeMetaId]) {
+    var tSlots = ev.unplacedByMeta[activeMetaId];
+    arrowCandidates = [];
+    anyTargetVisibleUncovered = false;
+    arrowLabel = tSlots[0].name + ' (' + tSlots.length + '×)';
+
+    for (var t = 0; t < tSlots.length; t++) {
+      var sl = tSlots[t];
+      var tp = PMD.polyPointsIso(basis, sl.x, sl.y, sl.width, sl.length);
+      arrowCandidates.push({ cx: tp.cx, cy: tp.cy });
+      var isExact = Boolean(held && held.metaId === sl.metaId && held.tileX === sl.x && held.tileY === sl.y);
+
+      if (tp.cx >= 40 && tp.cx <= rect.width - 55 && tp.cy >= 55 && tp.cy <= rect.height - 45 && !PMD.isRcPointOccluded(tp.cx, tp.cy, rect)) {
+        anyTargetVisibleUncovered = true;
+      }
+      if (!inView(tp.cx, tp.cy)) continue;
+
+      var glowEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
+      glowEl.setAttribute('class', 'pm-rc-poly-glow' + (isExact ? ' is-exact' : ''));
+      glowEl.setAttribute('points', tp.pts);
+
+      var polyEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
+      polyEl.setAttribute('class', 'pm-rc-poly-target' + (isExact ? ' is-exact' : ''));
+      polyEl.setAttribute('points', tp.pts);
+
+      var ringEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'circle');
+      var ringR = Math.max(12, Math.min(32, tp.diag * 0.22));
+      ringEl.setAttribute('class', 'pm-rc-ring' + (isExact ? ' is-exact' : ''));
+      ringEl.setAttribute('cx', tp.cx.toFixed(1));
+      ringEl.setAttribute('cy', tp.cy.toFixed(1));
+      ringEl.setAttribute('r', ringR.toFixed(1));
+
+      var pinY = tp.cy - Math.min(48, Math.max(16, tp.spanY * 0.34));
+      var tPin = PMD.getRcPinNode(pinsHost, pinIdx++);
+      tPin.root.style.left = tp.cx.toFixed(1) + 'px';
+      tPin.root.style.top = pinY.toFixed(1) + 'px';
+      tPin.badge.className = 'pm-rc-badge' + (isExact ? ' is-exact' : '');
+      tPin.badge.textContent = isExact
+        ? ('✅ KLIKNI SEM! [' + sl.x + ', ' + sl.y + ']')
+        : (sl.name + ' [' + sl.x + ',' + sl.y + ']');
+      tPin.icon.textContent = isExact ? '✅' : '🎯';
+    }
+  }
+
+  for (var sHide = svgIdx; sHide < PMD.rcSvgPool.length; sHide++) {
+    PMD.rcSvgPool[sHide].el.style.display = 'none';
+  }
+  for (var pHide = pinIdx; pHide < PMD.rcPinPool.length; pHide++) {
+    PMD.rcPinPool[pHide].root.style.display = 'none';
+  }
+
+  if (arrowCandidates.length > 0 && !anyTargetVisibleUncovered) {
+    var minX = 255, maxX = Math.max(280, rect.width - 130);
+    var minY = 85, maxY = Math.max(120, rect.height - 85);
+    var cbx = (minX + maxX) * 0.5, cby = (minY + maxY) * 0.5;
+    var bestC = arrowCandidates[0], bestDist = Infinity;
+    for (var ac = 0; ac < arrowCandidates.length; ac++) {
+      var d2 = Math.hypot(arrowCandidates[ac].cx - cbx, arrowCandidates[ac].cy - cby);
+      if (d2 < bestDist) { bestDist = d2; bestC = arrowCandidates[ac]; }
+    }
+    var dx = bestC.cx - cbx, dy = bestC.cy - cby;
+    var ang = Math.atan2(dy, dx) * 180 / Math.PI;
+    var hw = (maxX - minX) * 0.5, hh = (maxY - minY) * 0.5;
+    var k = Math.min(1, Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : 9999, Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : 9999);
+    edgeEl.style.display = 'inline-flex';
+    edgeEl.style.left = (cbx + dx * k).toFixed(1) + 'px';
+    edgeEl.style.top = (cby + dy * k).toFixed(1) + 'px';
+    edgeEl.querySelector('.pm-rc-edge-lbl').textContent = arrowLabel;
+    edgeEl.querySelector('.pm-rc-arrow').style.transform = 'rotate(' + ang.toFixed(1) + 'deg)';
+  } else {
+    edgeEl.style.display = 'none';
+  }
+
+  PMD.rcOverlayRaf = requestAnimationFrame(PMD.renderRcLegoFrame);
+};
+
+PMD.bootRcLegoGuide = function () {
+  PMD.injectRcBoxStyles();
+  PMD.injectRcOverlayStyles();
+  var ok1 = PMD.bindRcBoxEvents();
+  var ok2 = PMD.installRcModeHooks();
+  if (!ok1 || !ok2) {
+    var tries = 0;
+    var t = setInterval(function () {
+      tries++;
+      var a = PMD.bindRcBoxEvents();
+      var b = PMD.installRcModeHooks();
+      if ((a && b) || tries > 80) clearInterval(t);
+    }, 250);
+  }
+};
+
+PMD.bootRcLegoGuide();
 })();
