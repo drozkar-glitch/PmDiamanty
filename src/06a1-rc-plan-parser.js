@@ -41,12 +41,15 @@ PMD.rcPlan = null;
 PMD.rcDraft = {};
 PMD.rcEval = null;
 PMD.rcSelectedMetaId = '';
+PMD.rcSelectedRunKey = '';
+PMD.rcStreetDrag = null;
 PMD.rcFhPlansCache = null;
 PMD.rcHooksInstalled = false;
 PMD.rcViewOpts = {
   autoNext: true,
-  showStreets: false,
+  showStreets: true,
   showGhosts: false,
+  autoPlace: false,
   search: ''
 };
 

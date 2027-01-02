@@ -9,7 +9,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.4.0';
+PMD.VERSION = '1.4.1';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 PMD.PAGE_BOOT_TS = Date.now();
@@ -4265,12 +4265,15 @@ PMD.rcPlan = null;
 PMD.rcDraft = {};
 PMD.rcEval = null;
 PMD.rcSelectedMetaId = '';
+PMD.rcSelectedRunKey = '';
+PMD.rcStreetDrag = null;
 PMD.rcFhPlansCache = null;
 PMD.rcHooksInstalled = false;
 PMD.rcViewOpts = {
   autoNext: true,
-  showStreets: false,
+  showStreets: true,
   showGhosts: false,
+  autoPlace: false,
   search: ''
 };
 
@@ -4536,7 +4539,7 @@ PMD.findRcMenuLocation = function (metaId, metaType) {
   return { tab: gTab, tabLabel: PMD.RC_TAB_LABELS[gTab] || '', page: null, slot: null, sortRank: 90000 };
 };
 
-PMD.buildRcStreetRuns = function (unplacedStreets) {
+PMD.buildRcStreetRuns = function (unplacedStreets, thCenter, ownedByMeta) {
   var byMeta1x1 = {}, runs = [];
   for (var i = 0; i < unplacedStreets.length; i++) {
     var s = unplacedStreets[i];
@@ -4576,7 +4579,40 @@ PMD.buildRcStreetRuns = function (unplacedStreets) {
       }
     }
   }
-  runs.sort(function (a, b) { return (b.count - a.count) || (a.y1 - b.y1) || (a.x1 - b.x1); });
+
+  var distToTh = function (r) {
+    if (!thCenter) return 0;
+    var nearX = Math.max(r.x1, Math.min(r.x2, thCenter.x));
+    var nearY = Math.max(r.y1, Math.min(r.y2, thCenter.y));
+    return Math.hypot(nearX - thCenter.x, nearY - thCenter.y);
+  };
+
+  for (var ri = 0; ri < runs.length; ri++) {
+    var rn = runs[ri];
+    rn.thDist = distToTh(rn);
+    if (thCenter && !rn.is2x2 && Math.hypot(rn.x2 - thCenter.x, rn.y2 - thCenter.y) + 1.5 < Math.hypot(rn.x1 - thCenter.x, rn.y1 - thCenter.y)) {
+      rn.startX = rn.x2; rn.startY = rn.y2; rn.endX = rn.x1; rn.endY = rn.y1;
+    } else {
+      rn.startX = rn.x1; rn.startY = rn.y1; rn.endX = rn.x2; rn.endY = rn.y2;
+    }
+  }
+
+  runs.sort(function (a, b) {
+    var aTouch = a.thDist <= 5.5 ? 0 : 1, bTouch = b.thDist <= 5.5 ? 0 : 1;
+    if (aTouch !== bTouch) return aTouch - bTouch;
+    return (b.count - a.count) || (a.thDist - b.thDist) || (a.y1 - b.y1) || (a.x1 - b.x1);
+  });
+
+  var locCache = {};
+  for (var idx = 0; idx < runs.length; idx++) {
+    var rItem = runs[idx];
+    if (!locCache[rItem.metaId]) locCache[rItem.metaId] = PMD.findRcMenuLocation(rItem.metaId, 'street');
+    var own = (ownedByMeta && ownedByMeta[rItem.metaId]) || { total: 0, placed: 0, stored: 0 };
+    rItem.runNum = idx + 1;
+    rItem.key = rItem.metaId + ':' + rItem.x1 + ',' + rItem.y1 + '->' + rItem.x2 + ',' + rItem.y2;
+    rItem.menuLoc = locCache[rItem.metaId];
+    rItem.storedInInv = own.stored;
+  }
   return runs;
 };
 
@@ -4592,6 +4628,7 @@ PMD.evaluateRcLegoState = function () {
   var slots = [];
   var totalB = 0, totalS = 0;
   var plannedCountByMeta = {};
+  var thCenter = null;
 
   for (var i = 0; i < PMD.rcPlan.entries.length; i++) {
     var e = PMD.rcPlan.entries[i];
@@ -4605,6 +4642,9 @@ PMD.evaluateRcLegoState = function () {
       x: x, y: y, width: meta.width, length: meta.length, isStreet: meta.isStreet,
       placed: false, placedEntityId: null
     };
+    if (meta.type === 'main_building') {
+      thCenter = { x: x + meta.width * 0.5, y: y + meta.length * 0.5 };
+    }
     slotByKey[key] = slot;
     slots.push(slot);
     plannedCountByMeta[metaId] = (plannedCountByMeta[metaId] || 0) + 1;
@@ -4693,6 +4733,11 @@ PMD.evaluateRcLegoState = function () {
     PMD.rcSelectedMetaId = '';
   }
 
+  var streetRuns = PMD.buildRcStreetRuns(unplacedStreets, thCenter, ownedByMeta);
+  if (PMD.rcSelectedRunKey && !streetRuns.some(function (r) { return r.key === PMD.rcSelectedRunKey; })) {
+    PMD.rcSelectedRunKey = '';
+  }
+
   PMD.rcEval = {
     totalBuildings: totalB,
     placedBuildings: placedB,
@@ -4700,10 +4745,11 @@ PMD.evaluateRcLegoState = function () {
     totalStreets: totalS,
     placedStreets: placedS,
     remainingStreets: totalS - placedS,
+    streetsFirstActive: (totalS - placedS) > 0,
     ownedByMeta: ownedByMeta,
     unplacedByMeta: unplacedByMeta,
     remainingGroups: remainingGroups,
-    streetRuns: PMD.buildRcStreetRuns(unplacedStreets),
+    streetRuns: streetRuns,
     misplaced: misplaced,
     allRemainingBuildingSlots: allRemainingBuildingSlots
   };
@@ -4728,8 +4774,13 @@ PMD.exitReconstructionLegoMode = function () {
   PMD.inReconstructionMode = false;
   PMD.rcMenuSeenOnStage = false;
   PMD.rcLegoEnabled = false;
+  PMD.rcViewOpts.autoPlace = false;
+  PMD.rcStreetDrag = null;
+  PMD.rcSelectedMetaId = '';
+  PMD.rcSelectedRunKey = '';
   PMD.rcDraft = {};
   PMD.rcEval = null;
+  if (typeof PMD.abortRcAutoPlace === 'function') PMD.abortRcAutoPlace();
   if (typeof PMD.stopRcLegoOverlay === 'function') PMD.stopRcLegoOverlay();
   var box = document.getElementById('PmRcLegoBox');
   if (box) box.remove();
@@ -4751,6 +4802,7 @@ PMD.installRcModeHooks = function () {
     FH.proxy.addRequestHandler('CityReconstructionService', 'saveDraft', function (data) {
       if (!PMD.inReconstructionMode) PMD.inReconstructionMode = true;
       PMD.actualIsoGrid = 'reconstruction';
+      PMD.rcStreetDrag = null;
       var changes = (data && Array.isArray(data.requestData) && Array.isArray(data.requestData[0])) ? data.requestData[0] : [];
       PMD.applyRcSaveDraftPatch(changes);
       PMD.evaluateRcLegoState();
@@ -4815,13 +4867,15 @@ PMD.injectRcBoxStyles = function () {
   if (document.getElementById('pm-rc-box-styles')) return;
   var css = [
     '#PmRcLegoButton.active { background: linear-gradient(180deg, #b45309, #78350f) !important; color: #fef3c7 !important; box-shadow: inset 0 0 0 1px #fbbf24 !important; }',
-    '#PmRcLegoBox { width: 390px; min-width: 320px; }',
-    '#PmRcLegoBoxBody { padding: 8px 10px; color: #f1f5f9; font-size: 12px; display: flex; flex-direction: column; gap: 7px; max-height: 68vh; overflow: hidden; }',
+    '#PmRcLegoBox { width: 410px; min-width: 335px; }',
+    '#PmRcLegoBoxBody { padding: 8px 10px; color: #f1f5f9; font-size: 12px; display: flex; flex-direction: column; gap: 7px; max-height: 70vh; overflow: hidden; }',
     '.pm-rc-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }',
     '.pm-rc-btn { background: linear-gradient(180deg, #334155, #1e293b); color: #f8fafc; border: 1px solid #64748b; border-radius: 5px; padding: 4px 9px; font-size: 11.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }',
     '.pm-rc-btn:hover { filter: brightness(1.12); border-color: #94a3b8; }',
     '.pm-rc-btn.is-gold { background: linear-gradient(180deg, #b45309, #78350f); border-color: #fbbf24; color: #fef3c7; }',
     '.pm-rc-btn.is-danger { background: linear-gradient(180deg, #7f1d1d, #450a0a); border-color: #f87171; color: #fee2e2; }',
+    '.pm-rc-mini-zap { background: linear-gradient(180deg, #047857, #065f46); color: #ecfdf5; border: 1px solid #34d399; border-radius: 4px; padding: 1px 6px; font-size: 10.5px; font-weight: 800; cursor: pointer; margin-right: 4px; }',
+    '.pm-rc-mini-zap:hover { filter: brightness(1.15); }',
     '.pm-rc-select, .pm-rc-search { background: rgba(15, 23, 42, 0.85); color: #f8fafc; border: 1px solid #475569; border-radius: 5px; padding: 4px 7px; font-size: 11.5px; }',
     '.pm-rc-search { width: 100%; box-sizing: border-box; }',
     '.pm-rc-progress-card { background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 7px; padding: 7px 9px; display: flex; flex-direction: column; gap: 5px; }',
@@ -4830,20 +4884,25 @@ PMD.injectRcBoxStyles = function () {
     '.pm-rc-bar-fill { height: 100%; background: linear-gradient(90deg, #f59e0b, #10b981); transition: width 0.2s ease; }',
     '.pm-rc-stats-row { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: #cbd5e1; }',
     '.pm-rc-held { border-radius: 7px; padding: 6px 9px; font-size: 12px; font-weight: 700; border: 1px solid #475569; background: rgba(30, 41, 59, 0.85); color: #e2e8f0; line-height: 1.35; }',
-    '.pm-rc-held.is-holding { background: rgba(120, 53, 15, 0.75); border-color: #fbbf24; color: #fef3c7; }',
+    '.pm-rc-held.is-holding { background: rgba(120, 53, 15, 0.78); border-color: #fbbf24; color: #fef3c7; }',
+    '.pm-rc-held.is-streets { background: rgba(12, 74, 110, 0.82); border-color: #38bdf8; color: #e0f2fe; }',
     '.pm-rc-held.is-exact { background: rgba(6, 95, 70, 0.88); border-color: #34d399; color: #ecfdf5; box-shadow: 0 0 10px rgba(16, 185, 129, 0.45); }',
     '.pm-rc-held.is-warn { background: rgba(127, 29, 29, 0.82); border-color: #f87171; color: #fee2e2; }',
     '.pm-rc-pills { display: flex; flex-wrap: wrap; gap: 5px; }',
     '.pm-rc-pill { background: rgba(30, 41, 59, 0.8); color: #cbd5e1; border: 1px solid #475569; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer; user-select: none; }',
-    '.pm-rc-pill.is-on { background: rgba(14, 116, 144, 0.75); color: #e0f2fe; border-color: #38bdf8; }',
+    '.pm-rc-pill.is-on { background: rgba(14, 116, 144, 0.78); color: #e0f2fe; border-color: #38bdf8; }',
+    '.pm-rc-pill.is-auto-on { background: linear-gradient(180deg, #047857, #065f46); color: #ecfdf5; border-color: #34d399; box-shadow: 0 0 8px rgba(16, 185, 129, 0.45); }',
     '.pm-rc-misplaced { background: rgba(127, 29, 29, 0.55); border: 1px solid rgba(248, 113, 113, 0.6); border-radius: 6px; padding: 5px 8px; color: #fecaca; font-size: 11px; max-height: 62px; overflow-y: auto; }',
-    '.pm-rc-list-wrap { flex: 1 1 auto; min-height: 120px; max-height: 310px; overflow-y: auto; border: 1px solid rgba(71, 85, 105, 0.7); border-radius: 6px; background: rgba(15, 23, 42, 0.55); }',
+    '.pm-rc-list-wrap { flex: 1 1 auto; min-height: 125px; max-height: 315px; overflow-y: auto; border: 1px solid rgba(71, 85, 105, 0.7); border-radius: 6px; background: rgba(15, 23, 42, 0.55); }',
     '.pm-rc-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }',
     '.pm-rc-table th { position: sticky; top: 0; background: #1e293b; color: #fde68a; text-align: left; padding: 5px 6px; font-size: 11px; border-bottom: 1px solid #475569; z-index: 1; }',
     '.pm-rc-table td { padding: 4px 6px; border-bottom: 1px solid rgba(51, 65, 85, 0.5); vertical-align: middle; }',
+    '.pm-rc-sec-hdr td { background: rgba(14, 116, 144, 0.32); color: #bae6fd; font-weight: 800; font-size: 11px; padding: 4px 6px; border-bottom: 1px solid rgba(56, 189, 248, 0.4); }',
+    '.pm-rc-sec-hdr.is-bldg td { background: rgba(120, 53, 15, 0.32); color: #fde68a; border-bottom-color: rgba(251, 191, 36, 0.35); }',
     '.pm-rc-row { cursor: pointer; }',
     '.pm-rc-row:hover { background: rgba(251, 191, 36, 0.14); }',
-    '.pm-rc-row.is-selected { background: rgba(14, 165, 233, 0.25) !important; box-shadow: inset 3px 0 0 #38bdf8; }',
+    '.pm-rc-row.is-street-row { background: rgba(14, 116, 144, 0.12); }',
+    '.pm-rc-row.is-selected { background: rgba(14, 165, 233, 0.28) !important; box-shadow: inset 3px 0 0 #38bdf8; }',
     '.pm-rc-page-tag { display: inline-block; background: rgba(51, 65, 85, 0.9); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 4px; padding: 1px 5px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }',
     '.pm-rc-page-tag.is-p1 { background: rgba(6, 95, 70, 0.85); color: #a7f3d0; border-color: #34d399; }',
     '.pm-rc-empty { padding: 14px 10px; text-align: center; color: #cbd5e1; line-height: 1.45; }'
@@ -4896,6 +4955,7 @@ PMD.openRcLegoBox = function () {
   }
 
   PMD.syncRcHammerBarButton();
+  if (typeof PMD.probeRcDispecerBridge === 'function') PMD.probeRcDispecerBridge();
   PMD.renderRcLegoBoxBody();
   PMD.refreshRcFhPlanDropdown();
   if (typeof PMD.startRcLegoOverlay === 'function') PMD.startRcLegoOverlay();
@@ -4904,6 +4964,8 @@ PMD.openRcLegoBox = function () {
 
 PMD.closeRcLegoBox = function () {
   PMD.rcLegoEnabled = false;
+  PMD.rcViewOpts.autoPlace = false;
+  if (typeof PMD.abortRcAutoPlace === 'function') PMD.abortRcAutoPlace();
   if (typeof PMD.stopRcLegoOverlay === 'function') PMD.stopRcLegoOverlay();
   if (document.getElementById('PmRcLegoBox')) {
     if (globalThis.FH && FH.HTML && typeof FH.HTML.CloseOpenBox === 'function') FH.HTML.CloseOpenBox('PmRcLegoBox');
@@ -4930,10 +4992,7 @@ PMD.refreshRcFhPlanDropdown = function () {
     PMD.rcFhPlansCache = Array.isArray(plans) ? plans : [];
     var sel = document.getElementById('pm-rc-fhplan-select');
     if (!sel) return;
-    if (PMD.rcFhPlansCache.length === 0) {
-      sel.style.display = 'none';
-      return;
-    }
+    if (PMD.rcFhPlansCache.length === 0) { sel.style.display = 'none'; return; }
     var esc = PMD.escapeHtml || function (v) { return String(v || '').replace(/[&<>"']/g, ''); };
     var opts = ['<option value="">📥 Nebo plán z Hammeru…</option>'];
     for (var i = 0; i < PMD.rcFhPlansCache.length; i++) {
@@ -4952,49 +5011,71 @@ PMD.buildRcHeldBannerInfo = function (held) {
   var esc = PMD.escapeHtml || function (v) { return String(v || ''); };
   var ev = PMD.rcEval;
 
+  if (PMD.rcAutoPlaceStatusText) {
+    return { cls: 'is-exact', html: '🧲 ' + esc(PMD.rcAutoPlaceStatusText) };
+  }
+
   if (held) {
     var slots = ev.unplacedByMeta[held.metaId] || [];
     if (slots.length === 0) {
-      return {
-        cls: 'is-warn',
-        html: '⚠️ Držíš <b>' + esc(held.name) + '</b> — v plánu už pro tuto budovu není žádné volné místo (ulož ji do skladu)!'
-      };
+      return { cls: 'is-warn', html: '⚠️ Držíš <b>' + esc(held.name) + '</b> — v plánu už pro tuto budovu není volné místo (vrať ji do skladu)!' };
     }
     var exact = false;
     for (var i = 0; i < slots.length; i++) {
       if (held.tileX === slots[i].x && held.tileY === slots[i].y) { exact = true; break; }
     }
     if (exact) {
-      return {
-        cls: 'is-exact',
-        html: '✅ <b>PŘESNĚ NA MÍSTĚ [' + held.tileX + ', ' + held.tileY + ']</b> — KLIKNI PRO POLOŽENÍ! (' + esc(held.name) + ', zbývá ' + slots.length + '×)'
-      };
+      return { cls: 'is-exact', html: '✅ <b>PŘESNĚ NA MÍSTĚ [' + held.tileX + ', ' + held.tileY + ']</b> — KLIKNI PRO POLOŽENÍ! (' + esc(held.name) + ')' };
     }
     var first = slots[0];
     return {
       cls: 'is-holding',
-      html: '🖐️ Držíš: <b>' + esc(held.name) + '</b> (' + held.length + '×' + held.width + ') • zbývá <b>' + slots.length + '×</b> — táhni do terče 🎯 [' + first.x + ', ' + first.y + ']'
+      html: '🖐️ Držíš: <b>' + esc(held.name) + '</b> (' + held.length + '×' + held.width + ') • zbývá <b>' + slots.length + '×</b> — terč 🎯 [' + first.x + ', ' + first.y + ']'
+    };
+  }
+
+  if (PMD.rcStreetDrag) {
+    var sd = PMD.rcStreetDrag;
+    return {
+      cls: 'is-exact',
+      html: '🛣️ <b>Táhneš Pás #' + sd.runNum + ':</b> doved myš na konec 🏁 <b>[' + sd.endX + ', ' + sd.endY + ']</b> (' + sd.count + '×) a klikni!'
     };
   }
 
   if (ev.remainingBuildings === 0 && ev.remainingStreets === 0 && ev.misplaced.length === 0) {
     return { cls: 'is-exact', html: '🎉 <b>Celé město je 100% poskládané podle plánu!</b> Zkontroluj a vlevo potvrď změny.' };
   }
-  if (PMD.rcSelectedMetaId && ev.unplacedByMeta[PMD.rcSelectedMetaId]) {
-    var selList = ev.unplacedByMeta[PMD.rcSelectedMetaId];
+
+  if (ev.remainingStreets > 0 && !PMD.rcSelectedMetaId) {
+    var r0 = ev.streetRuns[0];
+    if (PMD.rcSelectedRunKey) {
+      for (var k = 0; k < ev.streetRuns.length; k++) {
+        if (ev.streetRuns[k].key === PMD.rcSelectedRunKey) { r0 = ev.streetRuns[k]; break; }
+      }
+    }
     return {
-      cls: 'is-holding',
-      html: '🎯 Vybráno: <b>' + esc(selList[0].name) + '</b> (zbývá ' + selList.length + '×) — vezmi ji vlevo tlačítkem <b>[Stavba]</b>.'
+      cls: 'is-streets',
+      html: '🛣️ <b>KROK 1/2 — NEJPRVE CESTY (' + ev.streetRuns.length + ' pásů / ' + ev.remainingStreets + '×):</b> Vlevo přepni na 4. záložku <b>Cesty</b>, klikni na <b>[Stavba]</b> a natáhni <b>Pás #' + r0.runNum + '</b> [' + r0.startX + ',' + r0.startY + '] ➔ [' + r0.endX + ',' + r0.endY + '] (' + r0.count + '×).'
+    };
+  }
+
+  if (PMD.rcViewOpts.autoPlace) {
+    return {
+      cls: 'is-exact',
+      html: '🧲 <b>KROK 2/2 — AUTO-POKLÁDÁNÍ ZAPNUTO:</b> Vlevo jen klepni na <b>[Stavba]</b> u budovy — myš ji sama plynule usadí na místo! (Pravé tlačítko / Esc = stop)'
     };
   }
   return {
     cls: '',
-    html: '💡 Klikni vlevo v <b>Nabídce rekonstrukce</b> na <b>[Stavba]</b> u libovolné budovy — na mapě se okamžitě rozsvítí její přesné místo 🎯.'
+    html: '🏛️ <b>KROK 2/2 — BUDOVY (zbývá ' + ev.remainingBuildings + '×):</b> Klikni vlevo na <b>[Stavba]</b> — na mapě se rozsvítí přesný terč 🎯.'
   };
 };
 
 PMD.updateRcHeldBanner = function (held) {
-  var key = held ? (held.metaId + '|' + held.tileX + '|' + held.tileY) : ('none|' + PMD.rcSelectedMetaId + '|' + (PMD.rcPlan ? '1' : '0'));
+  var dragKey = PMD.rcStreetDrag ? (PMD.rcStreetDrag.key + '|' + PMD.rcStreetDrag.endX) : '';
+  var key = (held ? (held.metaId + '|' + held.tileX + '|' + held.tileY) : 'none') + '|' +
+            PMD.rcSelectedMetaId + '|' + PMD.rcSelectedRunKey + '|' + dragKey + '|' +
+            (PMD.rcAutoPlaceStatusText || '') + '|' + (PMD.rcViewOpts.autoPlace ? 'A1' : 'A0');
   if (key === PMD.rcLastHeldKey) return;
   PMD.rcLastHeldKey = key;
   var el = document.getElementById('pm-rc-held-banner');
@@ -5022,9 +5103,7 @@ PMD.renderRcLegoBoxBody = function () {
   html.push('<div class="pm-rc-toolbar">');
   html.push('<label class="pm-rc-btn is-gold">📂 Načíst planner.json<input type="file" id="pm-rc-file-input" accept=".json,application/json" style="display:none" /></label>');
   html.push('<select id="pm-rc-fhplan-select" class="pm-rc-select" style="display:none"></select>');
-  if (PMD.rcPlan) {
-    html.push('<button type="button" id="pm-rc-clear-btn" class="pm-rc-btn is-danger" title="Odebrat načtený plán">🗑️ Smazat</button>');
-  }
+  if (PMD.rcPlan) html.push('<button type="button" id="pm-rc-clear-btn" class="pm-rc-btn is-danger" title="Odebrat načtený plán">🗑️ Smazat</button>');
   html.push('</div>');
 
   var heldNow = (typeof PMD.getRcHeldEntity === 'function') ? PMD.getRcHeldEntity() : null;
@@ -5042,64 +5121,93 @@ PMD.renderRcLegoBoxBody = function () {
   var totalAll = Math.max(1, ev.totalBuildings + ev.totalStreets);
   var doneAll = ev.placedBuildings + ev.placedStreets;
   var pct = Math.min(100, Math.round((doneAll * 100) / totalAll));
+  var bridgeDot = PMD.rcBridgeReady ? '🟢' : '⚪';
 
   html.push('<div class="pm-rc-progress-card">');
   html.push('<div class="pm-rc-prog-top"><span>📋 ' + esc(PMD.rcPlan.name) + '</span><span>' + pct + ' % (' + doneAll + ' / ' + (ev.totalBuildings + ev.totalStreets) + ')</span></div>');
   html.push('<div class="pm-rc-bar-bg"><div class="pm-rc-bar-fill" style="width:' + pct + '%"></div></div>');
   html.push('<div class="pm-rc-stats-row">');
-  html.push('<span>🏛️ Budovy: <b>' + ev.placedBuildings + '/' + ev.totalBuildings + '</b> (zbývá ' + ev.remainingBuildings + ')</span>');
-  html.push('<span>🛣️ Cesty: <b>' + ev.placedStreets + '/' + ev.totalStreets + '</b> (' + ev.streetRuns.length + ' pásů)</span>');
+  html.push('<span>1️⃣ 🛣️ Cesty: <b>' + ev.placedStreets + '/' + ev.totalStreets + '</b> (' + ev.streetRuns.length + ' pásů)</span>');
+  html.push('<span>2️⃣ 🏛️ Budovy: <b>' + ev.placedBuildings + '/' + ev.totalBuildings + '</b> (zbývá ' + ev.remainingBuildings + ')</span>');
   if (ev.misplaced.length > 0) html.push('<span style="color:#fca5a5">⚠️ Mimo plán: <b>' + ev.misplaced.length + '</b></span>');
   html.push('</div></div>');
 
   html.push('<div class="pm-rc-pills">');
-  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.autoNext ? ' is-on' : '') + '" data-rc-opt="autoNext" title="Když nic nedržíš na myši, ukazuje terč pro první budovu ze seznamu">🎯 Auto-další</span>');
-  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.showStreets ? ' is-on' : '') + '" data-rc-opt="showStreets" title="Trvale zvýraznit rovné pásy zbývajících cest (' + ev.streetRuns.length + '×)">🛣️ Pásy cest (' + ev.streetRuns.length + ')</span>');
-  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.showGhosts ? ' is-on' : '') + '" data-rc-opt="showGhosts" title="Jemně vykreslit půdorysy všech zbývajících budov na mapě">👻 Obrysy všech</span>');
+  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.autoPlace ? ' is-auto-on' : '') + '" data-rc-opt="autoPlace" title="Po tvém kliknutí na [Stavba] Dispečer sám plynule doveze myš na cílové políčko a položí budovu">' + bridgeDot + ' 🧲 Auto-položit: ' + (PMD.rcViewOpts.autoPlace ? 'ZAP' : 'VYP') + '</span>');
+  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.showStreets ? ' is-on' : '') + '" data-rc-opt="showStreets" title="Zobrazovat 1×1 pásy cest na mapě">🛣️ Cesty (' + ev.streetRuns.length + ')</span>');
+  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.autoNext ? ' is-on' : '') + '" data-rc-opt="autoNext" title="Automaticky navádět na další položku v pořadí (1. cesty -> 2. budovy)">🎯 Auto-další</span>');
+  html.push('<span class="pm-rc-pill' + (PMD.rcViewOpts.showGhosts ? ' is-on' : '') + '" data-rc-opt="showGhosts" title="Jemně vykreslit půdorysy všech zbývajících budov">👻 Obrysy</span>');
   html.push('</div>');
 
   if (ev.misplaced.length > 0) {
     var misNames = [];
-    for (var m = 0; m < Math.min(5, ev.misplaced.length); m++) {
-      var ms = ev.misplaced[m];
-      misNames.push(esc(ms.name) + ' [' + ms.x + ',' + ms.y + ']');
-    }
+    for (var m = 0; m < Math.min(5, ev.misplaced.length); m++) misNames.push(esc(ev.misplaced[m].name) + ' [' + ev.misplaced[m].x + ',' + ev.misplaced[m].y + ']');
     html.push('<div class="pm-rc-misplaced">⚠️ <b>Stojí mimo plán (' + ev.misplaced.length + '× — ulož nebo přesuň):</b> ' + misNames.join(', ') + (ev.misplaced.length > 5 ? '…' : '') + '</div>');
   }
 
-  html.push('<input type="text" id="pm-rc-search-input" class="pm-rc-search" placeholder="🔍 Hledat zbývající budovu nebo rozměr (např. 4x6)…" value="' + esc(PMD.rcViewOpts.search) + '" />');
+  html.push('<input type="text" id="pm-rc-search-input" class="pm-rc-search" placeholder="🔍 Hledat cestu, budovu nebo rozměr (např. 4x6)…" value="' + esc(PMD.rcViewOpts.search) + '" />');
 
   var q = String(PMD.rcViewOpts.search || '').trim().toLowerCase();
   var rows = [];
+
+  if (ev.streetRuns.length > 0) {
+    var sRows = [];
+    for (var sr = 0; sr < ev.streetRuns.length; sr++) {
+      var run = ev.streetRuns[sr];
+      var rLabel = 'Pás #' + run.runNum + ': ' + run.name + ' [' + run.startX + ',' + run.startY + '] ➔ [' + run.endX + ',' + run.endY + ']';
+      if (q && rLabel.toLowerCase().indexOf(q) === -1 && 'cesty silnice'.indexOf(q) === -1) continue;
+      var sLoc = run.menuLoc;
+      var sTag = (sLoc && sLoc.page)
+        ? ('<span class="pm-rc-page-tag is-p1">🛣️ str.' + sLoc.page + ' #' + sLoc.slot + '</span>')
+        : '<span class="pm-rc-page-tag is-p1">🛣️ Cesty</span>';
+      var zapBtn = PMD.rcViewOpts.autoPlace
+        ? ('<button type="button" class="pm-rc-mini-zap" data-rc-zap-run="' + esc(run.key) + '" title="Nejprve vlevo klikni na [Stavba] u silnice, pak klikni sem — myš natáhne tento pás">⚡</button>')
+        : '';
+      var isRunSel = (PMD.rcSelectedRunKey === run.key) || (!PMD.rcSelectedRunKey && !PMD.rcSelectedMetaId && sr === 0);
+      sRows.push(
+        '<tr class="pm-rc-row is-street-row' + (isRunSel ? ' is-selected' : '') + '" data-rc-run="' + esc(run.key) + '">' +
+        '<td><b>🛣️ Pás #' + run.runNum + '</b> <span style="color:#bae6fd">[' + run.startX + ',' + run.startY + ']➔[' + run.endX + ',' + run.endY + ']</span></td>' +
+        '<td style="white-space:nowrap;text-align:center"><b>' + run.count + '×</b></td>' +
+        '<td style="white-space:nowrap;color:#bae6fd">' + run.length + '×' + run.width + '</td>' +
+        '<td style="text-align:right;white-space:nowrap">' + zapBtn + sTag + '</td></tr>'
+      );
+    }
+    if (sRows.length > 0) {
+      rows.push('<tr class="pm-rc-sec-hdr"><td colspan="4">1️⃣ KROK 1 — NEJPRVE POLOŽ PÁSY CEST (' + ev.streetRuns.length + ' pásů • ' + ev.remainingStreets + ' polí)</td></tr>');
+      rows.push(sRows.join(''));
+    }
+  }
+
+  var bRows = [];
   for (var g = 0; g < ev.remainingGroups.length; g++) {
     var grp = ev.remainingGroups[g];
-    var sizeStr = grp.width + 'x' + grp.length;
-    var sizeAlt = grp.length + 'x' + grp.width;
-    if (q && grp.name.toLowerCase().indexOf(q) === -1 && sizeStr.indexOf(q) === -1 && sizeAlt.indexOf(q) === -1) continue;
-
+    var sizeDisp = grp.length + 'x' + grp.width, sizeAlt = grp.width + 'x' + grp.length;
+    if (q && grp.name.toLowerCase().indexOf(q) === -1 && sizeDisp.indexOf(q) === -1 && sizeAlt.indexOf(q) === -1) continue;
     var loc = grp.menuLoc;
     var locHtml = loc.page
       ? ('<span class="pm-rc-page-tag' + (loc.page === 1 ? ' is-p1' : '') + '" title="' + esc(loc.tabLabel) + ' — strana ' + loc.page + ', pozice ' + loc.slot + '">' + esc(loc.tabLabel.split(' ')[0]) + ' str.' + loc.page + ' #' + loc.slot + '</span>')
-      : ('<span class="pm-rc-page-tag">' + (grp.storedInInv > 0 ? ('Sklad ' + grp.storedInInv + '×') : 'Na mapě / chybí') + '</span>');
-
+      : ('<span class="pm-rc-page-tag">' + (grp.storedInInv > 0 ? ('Sklad ' + grp.storedInInv + '×') : 'Mimo sklad') + '</span>');
     var isSel = (PMD.rcSelectedMetaId === grp.metaId);
-    rows.push(
+    bRows.push(
       '<tr class="pm-rc-row' + (isSel ? ' is-selected' : '') + '" data-rc-meta="' + esc(grp.metaId) + '">' +
       '<td><b>' + esc(grp.name) + '</b></td>' +
       '<td style="white-space:nowrap;text-align:center"><b>' + grp.remaining + '×</b></td>' +
       '<td style="white-space:nowrap;color:#cbd5e1">' + grp.length + '×' + grp.width + '</td>' +
-      '<td style="text-align:right">' + locHtml + '</td>' +
-      '</tr>'
+      '<td style="text-align:right">' + locHtml + '</td></tr>'
     );
+  }
+  if (bRows.length > 0) {
+    rows.push('<tr class="pm-rc-sec-hdr is-bldg"><td colspan="4">2️⃣ KROK 2 — BUDOVY PODLE NABÍDKY (' + ev.remainingBuildings + ' kusů)</td></tr>');
+    rows.push(bRows.join(''));
   }
 
   html.push('<div class="pm-rc-list-wrap">');
   if (rows.length > 0) {
-    html.push('<table class="pm-rc-table"><thead><tr><th>Zbývající budova</th><th style="text-align:center">Kusů</th><th>Rozměr</th><th style="text-align:right">V nabídce</th></tr></thead><tbody>');
+    html.push('<table class="pm-rc-table"><thead><tr><th>Položka v pořadí</th><th style="text-align:center">Kusů</th><th>Rozměr</th><th style="text-align:right">V nabídce</th></tr></thead><tbody>');
     html.push(rows.join(''));
     html.push('</tbody></table>');
   } else {
-    html.push('<div class="pm-rc-empty">' + (ev.remainingBuildings === 0 ? '✅ Všechny budovy (mimo cest) jsou umístěné!' : 'Žádná budova neodpovídá filtru.') + '</div>');
+    html.push('<div class="pm-rc-empty">' + ((ev.remainingBuildings === 0 && ev.remainingStreets === 0) ? '✅ Všechny cesty i budovy jsou umístěné!' : 'Žádná položka neodpovídá filtru.') + '</div>');
   }
   html.push('</div>');
 
@@ -5122,20 +5230,17 @@ PMD.handleRcFileObject = function (file) {
       var cleanName = String(file.name || 'planner.json').replace(/\.json$/i, '');
       var res = PMD.parseRcPlannerJson(parsed, cleanName);
       if (!res.ok) {
-        if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
-          FH.HTML.ShowToastMsg({ head: '⚠️ Chyba plánu', text: res.error, type: 'error', hideAfter: 4500 });
-        }
+        if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') FH.HTML.ShowToastMsg({ head: '⚠️ Chyba plánu', text: res.error, type: 'error', hideAfter: 4500 });
         return;
       }
       PMD.rcSelectedMetaId = '';
+      PMD.rcSelectedRunKey = '';
       PMD.setRcPlan(res.plan, true);
       if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
-        FH.HTML.ShowToastMsg({ head: '🏗️ Plán načten', text: res.plan.name + ' (' + res.plan.entries.length + ' položek)', type: 'success', hideAfter: 3000 });
+        FH.HTML.ShowToastMsg({ head: '🏗️ Plán načten', text: res.plan.name + ' (' + res.plan.entries.length + ' položek — začínáme cestami)', type: 'success', hideAfter: 3000 });
       }
     } catch (err) {
-      if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
-        FH.HTML.ShowToastMsg({ head: '⚠️ Neplatný JSON', text: 'Soubor nelze přečíst jako JSON.', type: 'error', hideAfter: 4000 });
-      }
+      if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') FH.HTML.ShowToastMsg({ head: '⚠️ Neplatný JSON', text: 'Soubor nelze přečíst jako JSON.', type: 'error', hideAfter: 4000 });
     }
   };
   reader.readAsText(file, 'utf-8');
@@ -5143,58 +5248,51 @@ PMD.handleRcFileObject = function (file) {
 
 PMD.bindRcBoxEvents = function () {
   if (PMD.rcBoxEventsBound || !globalThis.jQuery) return false;
-
-  $(document).on('change.pmRcLego', '#pm-rc-file-input', function () {
-    var f = this.files && this.files[0];
-    if (f) PMD.handleRcFileObject(f);
-    this.value = '';
-  });
-
-  $(document).on('change.pmRcLego', '#pm-rc-fhplan-select', function () {
-    var pid = $(this).val();
-    var pname = $(this).find('option:selected').text();
-    if (pid) PMD.loadRcPlanFromFhDb(pid, pname);
-  });
-
-  $(document).on('click.pmRcLego', '#pm-rc-clear-btn', function () {
-    PMD.clearRcPlan();
-  });
-
+  $(document).on('change.pmRcLego', '#pm-rc-file-input', function () { var f = this.files && this.files[0]; if (f) PMD.handleRcFileObject(f); this.value = ''; });
+  $(document).on('change.pmRcLego', '#pm-rc-fhplan-select', function () { var pid = $(this).val(), pname = $(this).find('option:selected').text(); if (pid) PMD.loadRcPlanFromFhDb(pid, pname); });
+  $(document).on('click.pmRcLego', '#pm-rc-clear-btn', function () { PMD.clearRcPlan(); });
   $(document).on('click.pmRcLego', '#PmRcLegoBox .pm-rc-pill[data-rc-opt]', function () {
     var opt = $(this).attr('data-rc-opt');
     if (opt && Object.prototype.hasOwnProperty.call(PMD.rcViewOpts, opt)) {
       PMD.rcViewOpts[opt] = !PMD.rcViewOpts[opt];
+      if (opt === 'autoPlace' && PMD.rcViewOpts.autoPlace && typeof PMD.onRcAutoPlaceToggledOn === 'function') PMD.onRcAutoPlaceToggledOn();
+      if (opt === 'autoPlace' && !PMD.rcViewOpts.autoPlace && typeof PMD.abortRcAutoPlace === 'function') PMD.abortRcAutoPlace();
       PMD.renderRcLegoBoxBody();
     }
   });
-
-  $(document).on('input.pmRcLego', '#pm-rc-search-input', function () {
-    PMD.rcViewOpts.search = $(this).val() || '';
-    PMD.renderRcLegoBoxBody();
-  });
-
+  $(document).on('input.pmRcLego', '#pm-rc-search-input', function () { PMD.rcViewOpts.search = $(this).val() || ''; PMD.renderRcLegoBoxBody(); });
   $(document).on('click.pmRcLego', '#PmRcLegoBox .pm-rc-row[data-rc-meta]', function () {
     var mid = $(this).attr('data-rc-meta') || '';
+    PMD.rcSelectedRunKey = '';
     PMD.rcSelectedMetaId = (PMD.rcSelectedMetaId === mid) ? '' : mid;
     PMD.renderRcLegoBoxBody();
   });
-
-  $(document).on('dragover.pmRcLego', '#PmRcLegoBox', function (e) {
-    e.preventDefault();
+  $(document).on('click.pmRcLego', '#PmRcLegoBox .pm-rc-row[data-rc-run]', function (e) {
+    if ($(e.target).closest('.pm-rc-mini-zap').length > 0) return;
+    var rk = $(this).attr('data-rc-run') || '';
+    PMD.rcSelectedMetaId = '';
+    PMD.rcSelectedRunKey = (PMD.rcSelectedRunKey === rk) ? '' : rk;
+    PMD.rcViewOpts.showStreets = true;
+    PMD.renderRcLegoBoxBody();
   });
-
+  $(document).on('click.pmRcLego', '#PmRcLegoBox .pm-rc-mini-zap[data-rc-zap-run]', function (e) {
+    e.stopPropagation();
+    var rk = $(this).attr('data-rc-zap-run') || '';
+    if (rk && typeof PMD.autoLayRcStreetRun === 'function') PMD.autoLayRcStreetRun(rk);
+  });
+  $(document).on('dragover.pmRcLego', '#PmRcLegoBox', function (e) { e.preventDefault(); });
   $(document).on('drop.pmRcLego', '#PmRcLegoBox', function (e) {
     e.preventDefault();
     var dt = e.originalEvent && e.originalEvent.dataTransfer;
     if (dt && dt.files && dt.files[0]) PMD.handleRcFileObject(dt.files[0]);
   });
-
   $(document).on('click.pmRcLego', '#PmRcLegoBox .window-close', function () {
     PMD.rcLegoEnabled = false;
+    PMD.rcViewOpts.autoPlace = false;
+    if (typeof PMD.abortRcAutoPlace === 'function') PMD.abortRcAutoPlace();
     if (typeof PMD.stopRcLegoOverlay === 'function') PMD.stopRcLegoOverlay();
     setTimeout(function () { PMD.syncRcHammerBarButton(); }, 250);
   });
-
   PMD.rcBoxEventsBound = true;
   return true;
 };
@@ -5213,16 +5311,19 @@ PMD.injectRcOverlayStyles = function () {
     '#pm-rc-lego-layer .pm-rc-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }',
     '#pm-rc-lego-layer .pm-rc-poly-ghost { fill: rgba(148, 163, 184, 0.08); stroke: rgba(226, 232, 240, 0.35); stroke-width: 1.4; stroke-dasharray: 4 4; }',
     '#pm-rc-lego-layer .pm-rc-poly-mis { fill: rgba(239, 68, 68, 0.16); stroke: #f87171; stroke-width: 2.4; stroke-dasharray: 6 4; }',
-    '#pm-rc-lego-layer .pm-rc-poly-street { fill: rgba(56, 189, 248, 0.22); stroke: #38bdf8; stroke-width: 3; stroke-linejoin: round; stroke-dasharray: 7 4; filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.75)); animation: pmCtDash 1.1s linear infinite; }',
+    '#pm-rc-lego-layer .pm-rc-street-grid { fill: none; stroke: rgba(186, 230, 253, 0.55); stroke-width: 1.3; }',
+    '#pm-rc-lego-layer .pm-rc-street-grid.is-focus { stroke: rgba(254, 240, 138, 0.72); stroke-width: 1.6; }',
+    '#pm-rc-lego-layer .pm-rc-poly-street { fill: rgba(56, 189, 248, 0.22); stroke: #38bdf8; stroke-width: 2.8; stroke-linejoin: round; stroke-dasharray: 7 4; filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.75)); animation: pmCtDash 1.1s linear infinite; }',
+    '#pm-rc-lego-layer .pm-rc-poly-street.is-focus { fill: rgba(251, 191, 36, 0.24); stroke: #fde047; stroke-width: 3.4; filter: drop-shadow(0 0 10px rgba(251, 191, 36, 0.95)); }',
     '#pm-rc-lego-layer .pm-rc-poly-glow { fill: rgba(251, 191, 36, 0.17); stroke: rgba(245, 158, 11, 0.6); stroke-width: 7; stroke-linejoin: round; filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.85)); }',
     '#pm-rc-lego-layer .pm-rc-poly-target { fill: rgba(254, 240, 138, 0.2); stroke: #fef08a; stroke-width: 2.7; stroke-linejoin: round; stroke-dasharray: 8 4; animation: pmCtDash 1.1s linear infinite; }',
     '#pm-rc-lego-layer .pm-rc-poly-glow.is-exact { fill: rgba(16, 185, 129, 0.28); stroke: rgba(16, 185, 129, 0.82); stroke-width: 8; filter: drop-shadow(0 0 12px rgba(16, 185, 129, 0.95)); }',
-    '#pm-rc-lego-layer .pm-rc-poly-target.is-exact, #pm-rc-lego-layer .pm-rc-poly-street.is-exact { fill: rgba(167, 243, 208, 0.32); stroke: #6ee7b7; stroke-width: 3.2; stroke-dasharray: none; animation: none; }',
+    '#pm-rc-lego-layer .pm-rc-poly-target.is-exact, #pm-rc-lego-layer .pm-rc-poly-street.is-exact { fill: rgba(16, 185, 129, 0.34); stroke: #6ee7b7; stroke-width: 3.4; stroke-dasharray: none; animation: none; filter: drop-shadow(0 0 11px rgba(16, 185, 129, 0.95)); }',
     '#pm-rc-lego-layer .pm-rc-ring { fill: rgba(239, 68, 68, 0.18); stroke: #ef4444; stroke-width: 2.5; transform-box: fill-box; transform-origin: center; animation: pmCtPulse 1.2s ease-in-out infinite; }',
     '#pm-rc-lego-layer .pm-rc-ring.is-exact { fill: rgba(16, 185, 129, 0.32); stroke: #34d399; stroke-width: 3; }',
     '#pm-rc-lego-layer .pm-rc-pin { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; }',
-    '#pm-rc-lego-layer .pm-rc-badge { background: linear-gradient(180deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94)); color: #fef3c7; border: 1.5px solid #fbbf24; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 800; white-space: nowrap; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7), 0 0 10px rgba(251, 191, 36, 0.45); }',
-    '#pm-rc-lego-layer .pm-rc-badge.is-exact { background: linear-gradient(180deg, rgba(6, 95, 70, 0.97), rgba(4, 120, 87, 0.97)); color: #ecfdf5; border-color: #6ee7b7; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.75), 0 0 14px rgba(16, 185, 129, 0.8); }',
+    '#pm-rc-lego-layer .pm-rc-badge { background: linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.95)); color: #fef3c7; border: 1.5px solid #fbbf24; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 800; white-space: nowrap; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.75), 0 0 10px rgba(251, 191, 36, 0.45); }',
+    '#pm-rc-lego-layer .pm-rc-badge.is-exact { background: linear-gradient(180deg, rgba(6, 95, 70, 0.97), rgba(4, 120, 87, 0.97)); color: #ecfdf5; border-color: #6ee7b7; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.75), 0 0 14px rgba(16, 185, 129, 0.85); }',
     '#pm-rc-lego-layer .pm-rc-badge.is-street { border-color: #38bdf8; color: #e0f2fe; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7), 0 0 10px rgba(56, 189, 248, 0.45); }',
     '#pm-rc-lego-layer .pm-rc-badge.is-mis { background: rgba(127, 29, 29, 0.94); border-color: #f87171; color: #fee2e2; font-size: 11px; padding: 2px 8px; }',
     '#pm-rc-lego-layer .pm-rc-icon { font-size: 22px; line-height: 1; filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.85)); animation: pmCtBounce 1.1s ease-in-out infinite; }',
@@ -5248,19 +5349,27 @@ PMD.getRcHeldEntity = function () {
       var fb = (PMD.rcPlan && PMD.rcPlan.fallbackMeta) || {};
       var meta = PMD.resolveRcEntityMeta(raw.cityentity_id, fb);
       return {
-        entityId: eid,
-        metaId: meta.id,
-        name: meta.name,
-        type: meta.type,
-        isStreet: meta.isStreet,
-        width: meta.width,
-        length: meta.length,
+        entityId: eid, metaId: meta.id, name: meta.name, type: meta.type, isStreet: meta.isStreet,
+        width: meta.width, length: meta.length,
         tileX: (pos && pos.x !== undefined) ? Math.round(Number(pos.x)) : null,
         tileY: (pos && pos.y !== undefined) ? Math.round(Number(pos.y)) : null
       };
     } catch (e) {}
   }
   return null;
+};
+
+PMD.unprojectIsoTile = function (basis, rect, clientX, clientY) {
+  if (!basis || !rect || !isFinite(clientX) || !isFinite(clientY)) return null;
+  var sx = clientX - rect.left, sy = clientY - rect.top;
+  if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) return null;
+  var det = basis.ux * basis.vy - basis.uy * basis.vx;
+  if (!isFinite(det) || Math.abs(det) < 0.0001) return null;
+  var dx = sx - basis.ox, dy = sy - basis.oy;
+  return {
+    tx: Math.floor((dx * basis.vy - dy * basis.vx) / det),
+    ty: Math.floor((basis.ux * dy - basis.uy * dx) / det)
+  };
 };
 
 PMD.ensureRcLegoLayer = function () {
@@ -5282,10 +5391,7 @@ PMD.ensureRcLegoLayer = function () {
 };
 
 PMD.stopRcLegoOverlay = function () {
-  if (PMD.rcOverlayRaf) {
-    cancelAnimationFrame(PMD.rcOverlayRaf);
-    PMD.rcOverlayRaf = null;
-  }
+  if (PMD.rcOverlayRaf) { cancelAnimationFrame(PMD.rcOverlayRaf); PMD.rcOverlayRaf = null; }
   PMD.rcPinPool = [];
   PMD.rcSvgPool = [];
   var layer = document.getElementById('pm-rc-lego-layer');
@@ -5299,64 +5405,69 @@ PMD.startRcLegoOverlay = function () {
 
 PMD.getRcSvgNode = function (root, idx, tag) {
   var existing = PMD.rcSvgPool[idx];
-  if (existing && existing.tag === tag) {
-    existing.el.style.display = '';
-    return existing.el;
-  }
+  if (existing && existing.tag === tag) { existing.el.style.display = ''; return existing.el; }
   var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  if (existing && existing.el && existing.el.parentNode === root) {
-    root.replaceChild(el, existing.el);
-  } else {
-    root.appendChild(el);
-  }
+  if (existing && existing.el && existing.el.parentNode === root) root.replaceChild(el, existing.el);
+  else root.appendChild(el);
   PMD.rcSvgPool[idx] = { tag: tag, el: el };
   return el;
 };
 
 PMD.getRcPinNode = function (pinsHost, idx) {
   var p = PMD.rcPinPool[idx];
-  if (p) {
-    p.root.style.display = 'flex';
-    return p;
-  }
-  var root = document.createElement('div');
-  root.className = 'pm-rc-pin';
-  var badge = document.createElement('div');
-  badge.className = 'pm-rc-badge';
-  var icon = document.createElement('div');
-  icon.className = 'pm-rc-icon';
-  root.appendChild(badge);
-  root.appendChild(icon);
-  pinsHost.appendChild(root);
+  if (p) { p.root.style.display = 'flex'; return p; }
+  var root = document.createElement('div'); root.className = 'pm-rc-pin';
+  var badge = document.createElement('div'); badge.className = 'pm-rc-badge';
+  var icon = document.createElement('div'); icon.className = 'pm-rc-icon';
+  root.appendChild(badge); root.appendChild(icon); pinsHost.appendChild(root);
   p = { root: root, badge: badge, icon: icon };
   PMD.rcPinPool[idx] = p;
   return p;
 };
 
 PMD.polyPointsIso = function (basis, x, y, w, l) {
-  var p00 = basis.project(x, y);
-  var p10 = basis.project(x + w, y);
-  var p11 = basis.project(x + w, y + l);
-  var p01 = basis.project(x, y + l);
+  var p00 = basis.project(x, y), p10 = basis.project(x + w, y);
+  var p11 = basis.project(x + w, y + l), p01 = basis.project(x, y + l);
   var pc = basis.project(x + w * 0.5, y + l * 0.5);
   return {
     pts: p00.x.toFixed(1) + ',' + p00.y.toFixed(1) + ' ' + p10.x.toFixed(1) + ',' + p10.y.toFixed(1) + ' ' +
          p11.x.toFixed(1) + ',' + p11.y.toFixed(1) + ' ' + p01.x.toFixed(1) + ',' + p01.y.toFixed(1),
-    cx: pc.x,
-    cy: pc.y,
-    spanY: Math.abs(p11.y - p00.y),
-    diag: Math.hypot(p10.x - p01.x, p11.y - p00.y)
+    cx: pc.x, cy: pc.y,
+    minX: Math.min(p00.x, p10.x, p11.x, p01.x), maxX: Math.max(p00.x, p10.x, p11.x, p01.x),
+    minY: Math.min(p00.y, p10.y, p11.y, p01.y), maxY: Math.max(p00.y, p10.y, p11.y, p01.y),
+    spanY: Math.abs(p11.y - p00.y), diag: Math.hypot(p10.x - p01.x, p11.y - p00.y)
   };
 };
 
+PMD.buildRcStreetGridPath = function (basis, run) {
+  var segs = [];
+  if (run.width > 1 && run.length === 1) {
+    for (var ix = run.x1 + 1; ix <= run.x2; ix++) {
+      var a = basis.project(ix, run.y1), b = basis.project(ix, run.y1 + 1);
+      segs.push('M' + a.x.toFixed(1) + ',' + a.y.toFixed(1) + 'L' + b.x.toFixed(1) + ',' + b.y.toFixed(1));
+    }
+  } else if (run.length > 1 && run.width === 1) {
+    for (var iy = run.y1 + 1; iy <= run.y2; iy++) {
+      var c = basis.project(run.x1, iy), d = basis.project(run.x1 + 1, iy);
+      segs.push('M' + c.x.toFixed(1) + ',' + c.y.toFixed(1) + 'L' + d.x.toFixed(1) + ',' + d.y.toFixed(1));
+    }
+  }
+  return segs.join('');
+};
+
 PMD.isRcPointOccluded = function (cx, cy, rect) {
-  if (cx < 245 && cy > rect.height - 545) return true;
-  var box = document.getElementById('PmRcLegoBox');
-  if (box && box.style.display !== 'none' && typeof box.getBoundingClientRect === 'function') {
-    var br = box.getBoundingClientRect();
-    if (br.width > 40 && br.height > 40) {
-      var lx = br.left - rect.left, rx = br.right - rect.left, ty = br.top - rect.top, by = br.bottom - rect.top;
-      if (cx >= lx - 10 && cx <= rx + 10 && cy >= ty - 10 && cy <= by + 10) return true;
+  if (cx < 250 && cy > rect.height - 550) return true;
+  if (cx > rect.width - 58 || cy < 58 || cy > rect.height - 42 || cx < 38) return true;
+  if (cx >= rect.width * 0.5 - 95 && cx <= rect.width * 0.5 + 95 && cy < 80) return true;
+  var ids = ['PmRcLegoBox', 'ReconstructionList'];
+  for (var i = 0; i < ids.length; i++) {
+    var box = document.getElementById(ids[i]);
+    if (box && box.style.display !== 'none' && typeof box.getBoundingClientRect === 'function') {
+      var br = box.getBoundingClientRect();
+      if (br.width > 40 && br.height > 30) {
+        if (cx >= (br.left - rect.left - 12) && cx <= (br.right - rect.left + 12) &&
+            cy >= (br.top - rect.top - 12) && cy <= (br.bottom - rect.top + 12)) return true;
+      }
     }
   }
   return false;
@@ -5365,17 +5476,13 @@ PMD.isRcPointOccluded = function (cx, cy, rect) {
 PMD.renderRcLegoFrame = function () {
   if (!PMD.rcLegoEnabled || !PMD.isReconstructionModeActive() || !document.getElementById('PmRcLegoBox')) {
     PMD.rcOverlayRaf = null;
-    if (!PMD.isReconstructionModeActive()) {
-      PMD.exitReconstructionLegoMode();
-    } else {
-      PMD.rcLegoEnabled = false;
-      PMD.stopRcLegoOverlay();
-      if (typeof PMD.syncRcHammerBarButton === 'function') PMD.syncRcHammerBarButton();
-    }
+    if (!PMD.isReconstructionModeActive()) PMD.exitReconstructionLegoMode();
+    else { PMD.rcLegoEnabled = false; PMD.stopRcLegoOverlay(); if (typeof PMD.syncRcHammerBarButton === 'function') PMD.syncRcHammerBarButton(); }
     return;
   }
 
   var held = PMD.getRcHeldEntity();
+  if (typeof PMD.checkRcAutoPlaceTick === 'function') PMD.checkRcAutoPlaceTick(held);
   if (typeof PMD.updateRcHeldBanner === 'function') PMD.updateRcHeldBanner(held);
 
   var layer = PMD.ensureRcLegoLayer();
@@ -5392,29 +5499,29 @@ PMD.renderRcLegoFrame = function () {
   }
 
   layer.style.display = 'block';
-  layer.style.left = rect.left + 'px';
-  layer.style.top = rect.top + 'px';
-  layer.style.width = rect.width + 'px';
-  layer.style.height = rect.height + 'px';
+  layer.style.left = rect.left + 'px'; layer.style.top = rect.top + 'px';
+  layer.style.width = rect.width + 'px'; layer.style.height = rect.height + 'px';
+
+  var mouseTile = (PMD.rcMouse && (Date.now() - PMD.rcMouse.ts) < 12000)
+    ? PMD.unprojectIsoTile(basis, rect, PMD.rcMouse.cx, PMD.rcMouse.cy) : null;
+  if (held && held.tileX !== null && held.tileY !== null) mouseTile = { tx: held.tileX, ty: held.tileY };
+  PMD.rcLastBasis = basis; PMD.rcLastRect = rect; PMD.rcLastMouseTile = mouseTile;
 
   var svgRoot = layer.querySelector('.pm-rc-svg-root');
   var pinsHost = layer.querySelector('.pm-rc-pins');
   var edgeEl = layer.querySelector('.pm-rc-edge');
   var svgIdx = 0, pinIdx = 0;
 
-  var inView = function (x, y) {
-    return x >= -80 && x <= rect.width + 80 && y >= -80 && y <= rect.height + 80;
-  };
+  var inViewPt = function (x, y) { return x >= -70 && x <= rect.width + 70 && y >= -70 && y <= rect.height + 70; };
+  var inViewBox = function (p) { return p.maxX >= -40 && p.minX <= rect.width + 40 && p.maxY >= -40 && p.minY <= rect.height + 40; };
 
   if (PMD.rcViewOpts.showGhosts && !(held && held.isStreet)) {
-    var ghosts = ev.allRemainingBuildingSlots;
-    for (var g = 0; g < ghosts.length; g++) {
-      var gs = ghosts[g];
+    for (var g = 0; g < ev.allRemainingBuildingSlots.length; g++) {
+      var gs = ev.allRemainingBuildingSlots[g];
       var gp = PMD.polyPointsIso(basis, gs.x, gs.y, gs.width, gs.length);
-      if (!inView(gp.cx, gp.cy)) continue;
+      if (!inViewBox(gp)) continue;
       var gEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
-      gEl.setAttribute('class', 'pm-rc-poly-ghost');
-      gEl.setAttribute('points', gp.pts);
+      gEl.setAttribute('class', 'pm-rc-poly-ghost'); gEl.setAttribute('points', gp.pts);
     }
   }
 
@@ -5423,149 +5530,148 @@ PMD.renderRcLegoFrame = function () {
     var ms = ev.misplaced[m];
     if (held && held.entityId === ms.entityId) continue;
     var mp = PMD.polyPointsIso(basis, ms.x, ms.y, ms.width, ms.length);
-    if (!inView(mp.cx, mp.cy)) continue;
+    if (!inViewBox(mp)) continue;
     var mEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
-    mEl.setAttribute('class', 'pm-rc-poly-mis');
-    mEl.setAttribute('points', mp.pts);
-    if (misLabels < 6 && !ms.isStreet) {
+    mEl.setAttribute('class', 'pm-rc-poly-mis'); mEl.setAttribute('points', mp.pts);
+    if (misLabels < 6 && !ms.isStreet && inViewPt(mp.cx, mp.cy)) {
       misLabels++;
       var mPin = PMD.getRcPinNode(pinsHost, pinIdx++);
-      mPin.root.style.left = mp.cx.toFixed(1) + 'px';
-      mPin.root.style.top = (mp.cy - 10).toFixed(1) + 'px';
-      mPin.badge.className = 'pm-rc-badge is-mis';
-      mPin.badge.textContent = '⚠️ Mimo plán: ' + ms.name;
-      mPin.icon.textContent = '';
+      mPin.root.style.left = mp.cx.toFixed(1) + 'px'; mPin.root.style.top = (mp.cy - 10).toFixed(1) + 'px';
+      mPin.badge.className = 'pm-rc-badge is-mis'; mPin.badge.textContent = '⚠️ Mimo plán: ' + ms.name; mPin.icon.textContent = '';
     }
   }
 
-  var arrowCandidates = [];
-  var anyTargetVisibleUncovered = false;
-  var arrowLabel = '';
+  var holdingNonStreet = Boolean(held && !held.isStreet);
+  var streetsPhasePrimary = Boolean(!holdingNonStreet && !PMD.rcSelectedMetaId && ev.remainingStreets > 0 && PMD.rcViewOpts.showStreets);
+  var showStreetsNow = Boolean(!holdingNonStreet && ev.streetRuns.length > 0 && (PMD.rcViewOpts.showStreets || (held && held.isStreet)));
+  var arrowCandidates = [], anyTargetUncovered = false, arrowLabel = '';
 
-  var showStreetMode = Boolean((held && held.isStreet) || PMD.rcViewOpts.showStreets);
-  if (showStreetMode && ev.streetRuns.length > 0) {
+  if (showStreetsNow) {
+    var focusKey = (PMD.rcStreetDrag && PMD.rcStreetDrag.key) || PMD.rcSelectedRunKey || (ev.streetRuns[0] ? ev.streetRuns[0].key : '');
     for (var r = 0; r < ev.streetRuns.length; r++) {
       var run = ev.streetRuns[r];
       if (held && held.isStreet && run.metaId !== held.metaId) continue;
+      var isFocus = (run.key === focusKey);
       var rp = PMD.polyPointsIso(basis, run.x1, run.y1, run.width, run.length);
-      arrowCandidates.push({ cx: rp.cx, cy: rp.cy });
-      if (!arrowLabel) arrowLabel = '🛣️ ' + run.name + ' (' + ev.streetRuns.length + ' pásů)';
+      var onStart1 = Boolean(mouseTile && mouseTile.tx === run.startX && mouseTile.ty === run.startY);
+      var onEnd2 = Boolean(mouseTile && mouseTile.tx === run.endX && mouseTile.ty === run.endY);
+      var onAnyTile = Boolean(mouseTile && mouseTile.tx >= run.x1 && mouseTile.tx <= run.x2 && mouseTile.ty >= run.y1 && mouseTile.ty <= run.y2);
+      var draggingThis = Boolean(PMD.rcStreetDrag && PMD.rcStreetDrag.key === run.key);
 
-      var onStrip = Boolean(
-        held && held.isStreet && held.metaId === run.metaId &&
-        held.tileX !== null && held.tileY !== null &&
-        held.tileX >= run.x1 && held.tileX <= run.x2 &&
-        held.tileY >= run.y1 && held.tileY <= run.y2
-      );
+      var pS = basis.project(run.startX + 0.5, run.startY + 0.5);
+      var pE = basis.project(run.endX + 0.5, run.endY + 0.5);
+      if (streetsPhasePrimary && isFocus) {
+        var aimPt = draggingThis ? basis.project(PMD.rcStreetDrag.endX + 0.5, PMD.rcStreetDrag.endY + 0.5) : pS;
+        arrowCandidates = [{ cx: aimPt.x, cy: aimPt.y }];
+        anyTargetUncovered = !PMD.isRcPointOccluded(aimPt.x, aimPt.y, rect);
+        arrowLabel = draggingThis
+          ? ('🏁 Konec Pásu #' + run.runNum + ' [' + PMD.rcStreetDrag.endX + ',' + PMD.rcStreetDrag.endY + ']')
+          : ('🛣️ Pás #' + run.runNum + ' [' + run.startX + ',' + run.startY + '] (' + run.count + '×)');
+      }
 
-      if (inView(rp.cx, rp.cy) || inView(basis.project(run.x1 + 0.5, run.y1 + 0.5).x, basis.project(run.x1 + 0.5, run.y1 + 0.5).y)) {
-        if (rp.cx >= 40 && rp.cx <= rect.width - 55 && rp.cy >= 55 && rp.cy <= rect.height - 45 && !PMD.isRcPointOccluded(rp.cx, rp.cy, rect)) {
-          anyTargetVisibleUncovered = true;
-        }
-        var sEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
-        sEl.setAttribute('class', 'pm-rc-poly-street' + (onStrip ? ' is-exact' : ''));
-        sEl.setAttribute('points', rp.pts);
+      if (!inViewBox(rp)) continue;
+      var gridD = PMD.buildRcStreetGridPath(basis, run);
+      if (gridD) {
+        var grEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'path');
+        grEl.setAttribute('class', 'pm-rc-street-grid' + (isFocus ? ' is-focus' : ''));
+        grEl.setAttribute('d', gridD);
+      }
+      var sEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
+      sEl.setAttribute('class', 'pm-rc-poly-street' + ((onStart1 || onEnd2 || draggingThis) ? ' is-exact' : (isFocus ? ' is-focus' : '')));
+      sEl.setAttribute('points', rp.pts);
 
-        var pStart = basis.project(run.x1 + 0.5, run.y1 + 0.5);
-        if (inView(pStart.x, pStart.y)) {
-          var sp = PMD.getRcPinNode(pinsHost, pinIdx++);
-          sp.root.style.left = pStart.x.toFixed(1) + 'px';
-          sp.root.style.top = (pStart.y - 12).toFixed(1) + 'px';
-          sp.badge.className = 'pm-rc-badge ' + (onStrip ? 'is-exact' : 'is-street');
-          sp.badge.textContent = run.count > 1
-            ? ((onStrip ? '✅ Pás ' : '🛣️ Od ') + '[' + run.x1 + ',' + run.y1 + '] ➔ [' + run.x2 + ',' + run.y2 + '] (' + run.count + '×)')
-            : ('🛣️ [' + run.x1 + ',' + run.y1 + ']');
-          sp.icon.textContent = onStrip ? '✅' : '🎯';
-        }
-        if (run.count > 2) {
-          var pEnd = basis.project(run.x2 + 0.5, run.y2 + 0.5);
-          if (inView(pEnd.x, pEnd.y)) {
-            var ep = PMD.getRcPinNode(pinsHost, pinIdx++);
-            ep.root.style.left = pEnd.x.toFixed(1) + 'px';
-            ep.root.style.top = (pEnd.y - 10).toFixed(1) + 'px';
-            ep.badge.className = 'pm-rc-badge ' + (onStrip ? 'is-exact' : 'is-street');
-            ep.badge.textContent = '🏁 Konec [' + run.x2 + ',' + run.y2 + ']';
-            ep.icon.textContent = '';
-          }
-        }
+      if (draggingThis && mouseTile && onAnyTile) {
+        var dx1 = Math.min(PMD.rcStreetDrag.startX, mouseTile.tx), dx2 = Math.max(PMD.rcStreetDrag.startX, mouseTile.tx);
+        var dy1 = Math.min(PMD.rcStreetDrag.startY, mouseTile.ty), dy2 = Math.max(PMD.rcStreetDrag.startY, mouseTile.ty);
+        var dp = PMD.polyPointsIso(basis, dx1, dy1, dx2 - dx1 + 1, dy2 - dy1 + 1);
+        var dEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
+        dEl.setAttribute('class', 'pm-rc-poly-target is-exact'); dEl.setAttribute('points', dp.pts);
+      }
+
+      var startVis = inViewPt(pS.x, pS.y), endVis = (run.count > 1) && inViewPt(pE.x, pE.y);
+      if (startVis && (isFocus || r < 5)) {
+        var sp = PMD.getRcPinNode(pinsHost, pinIdx++);
+        sp.root.style.left = pS.x.toFixed(1) + 'px'; sp.root.style.top = (pS.y - 12).toFixed(1) + 'px';
+        sp.badge.className = 'pm-rc-badge ' + ((onStart1 || draggingThis) ? 'is-exact' : (isFocus ? '' : 'is-street'));
+        sp.badge.textContent = onStart1
+          ? ('✅ 1. KLIKNI ZAČÁTEK [' + run.startX + ',' + run.startY + '] (' + run.count + '×)')
+          : ('🛣️ #' + run.runNum + ' Začátek [' + run.startX + ',' + run.startY + '] (' + run.count + '×)');
+        sp.icon.textContent = (onStart1 || draggingThis) ? '✅' : (isFocus ? '🎯' : '');
+      }
+      if (endVis && (isFocus || run.count > 2)) {
+        var ep = PMD.getRcPinNode(pinsHost, pinIdx++);
+        ep.root.style.left = pE.x.toFixed(1) + 'px'; ep.root.style.top = (pE.y - 12).toFixed(1) + 'px';
+        var endHit = (draggingThis && mouseTile && mouseTile.tx === PMD.rcStreetDrag.endX && mouseTile.ty === PMD.rcStreetDrag.endY) || (!draggingThis && onEnd2);
+        ep.badge.className = 'pm-rc-badge ' + (endHit ? 'is-exact' : (isFocus ? '' : 'is-street'));
+        ep.badge.textContent = endHit
+          ? (draggingThis ? ('✅ 2. KLIKNI KONEC! [' + run.endX + ',' + run.endY + ']') : ('✅ KLIKNI ZAČÁTEK [' + run.endX + ',' + run.endY + ']'))
+          : ('🏁 #' + run.runNum + ' Konec [' + run.endX + ',' + run.endY + ']');
+        ep.icon.textContent = endHit ? '✅' : (draggingThis ? '🎯' : '');
+      }
+      if (!startVis && !endVis && isFocus) {
+        var midX = Math.max(80, Math.min(rect.width - 80, rp.cx)), midY = Math.max(80, Math.min(rect.height - 60, rp.cy));
+        var mpPin = PMD.getRcPinNode(pinsHost, pinIdx++);
+        mpPin.root.style.left = midX.toFixed(1) + 'px'; mpPin.root.style.top = midY.toFixed(1) + 'px';
+        mpPin.badge.className = 'pm-rc-badge';
+        mpPin.badge.textContent = '🛣️ Pás #' + run.runNum + ' [' + run.startX + ',' + run.startY + ']➔[' + run.endX + ',' + run.endY + '] (' + run.count + '×)';
+        mpPin.icon.textContent = '';
       }
     }
   }
 
   var activeMetaId = '';
-  if (held && !held.isStreet) activeMetaId = held.metaId;
+  if (holdingNonStreet) activeMetaId = held.metaId;
   else if (!held && PMD.rcSelectedMetaId) activeMetaId = PMD.rcSelectedMetaId;
-  else if (!held && PMD.rcViewOpts.autoNext && !PMD.rcViewOpts.showStreets && ev.remainingGroups.length > 0) {
+  else if (!held && !streetsPhasePrimary && PMD.rcViewOpts.autoNext && ev.remainingGroups.length > 0) {
     activeMetaId = ev.remainingGroups[0].metaId;
   }
 
   if (activeMetaId && ev.unplacedByMeta[activeMetaId]) {
     var tSlots = ev.unplacedByMeta[activeMetaId];
-    arrowCandidates = [];
-    anyTargetVisibleUncovered = false;
+    arrowCandidates = []; anyTargetUncovered = false;
     arrowLabel = tSlots[0].name + ' (' + tSlots.length + '×)';
-
     for (var t = 0; t < tSlots.length; t++) {
       var sl = tSlots[t];
       var tp = PMD.polyPointsIso(basis, sl.x, sl.y, sl.width, sl.length);
       arrowCandidates.push({ cx: tp.cx, cy: tp.cy });
       var isExact = Boolean(held && held.metaId === sl.metaId && held.tileX === sl.x && held.tileY === sl.y);
-
-      if (tp.cx >= 40 && tp.cx <= rect.width - 55 && tp.cy >= 55 && tp.cy <= rect.height - 45 && !PMD.isRcPointOccluded(tp.cx, tp.cy, rect)) {
-        anyTargetVisibleUncovered = true;
-      }
-      if (!inView(tp.cx, tp.cy)) continue;
+      if (!PMD.isRcPointOccluded(tp.cx, tp.cy, rect)) anyTargetUncovered = true;
+      if (!inViewBox(tp)) continue;
 
       var glowEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
-      glowEl.setAttribute('class', 'pm-rc-poly-glow' + (isExact ? ' is-exact' : ''));
-      glowEl.setAttribute('points', tp.pts);
-
+      glowEl.setAttribute('class', 'pm-rc-poly-glow' + (isExact ? ' is-exact' : '')); glowEl.setAttribute('points', tp.pts);
       var polyEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'polygon');
-      polyEl.setAttribute('class', 'pm-rc-poly-target' + (isExact ? ' is-exact' : ''));
-      polyEl.setAttribute('points', tp.pts);
-
+      polyEl.setAttribute('class', 'pm-rc-poly-target' + (isExact ? ' is-exact' : '')); polyEl.setAttribute('points', tp.pts);
       var ringEl = PMD.getRcSvgNode(svgRoot, svgIdx++, 'circle');
-      var ringR = Math.max(12, Math.min(32, tp.diag * 0.22));
       ringEl.setAttribute('class', 'pm-rc-ring' + (isExact ? ' is-exact' : ''));
-      ringEl.setAttribute('cx', tp.cx.toFixed(1));
-      ringEl.setAttribute('cy', tp.cy.toFixed(1));
-      ringEl.setAttribute('r', ringR.toFixed(1));
+      ringEl.setAttribute('cx', tp.cx.toFixed(1)); ringEl.setAttribute('cy', tp.cy.toFixed(1));
+      ringEl.setAttribute('r', Math.max(12, Math.min(32, tp.diag * 0.22)).toFixed(1));
 
-      var pinY = tp.cy - Math.min(48, Math.max(16, tp.spanY * 0.34));
       var tPin = PMD.getRcPinNode(pinsHost, pinIdx++);
       tPin.root.style.left = tp.cx.toFixed(1) + 'px';
-      tPin.root.style.top = pinY.toFixed(1) + 'px';
+      tPin.root.style.top = (tp.cy - Math.min(48, Math.max(16, tp.spanY * 0.34))).toFixed(1) + 'px';
       tPin.badge.className = 'pm-rc-badge' + (isExact ? ' is-exact' : '');
-      tPin.badge.textContent = isExact
-        ? ('✅ KLIKNI SEM! [' + sl.x + ', ' + sl.y + ']')
-        : (sl.name + ' [' + sl.x + ',' + sl.y + ']');
+      tPin.badge.textContent = isExact ? ('✅ KLIKNI SEM! [' + sl.x + ', ' + sl.y + ']') : (sl.name + ' [' + sl.x + ',' + sl.y + ']');
       tPin.icon.textContent = isExact ? '✅' : '🎯';
     }
   }
 
-  for (var sHide = svgIdx; sHide < PMD.rcSvgPool.length; sHide++) {
-    PMD.rcSvgPool[sHide].el.style.display = 'none';
-  }
-  for (var pHide = pinIdx; pHide < PMD.rcPinPool.length; pHide++) {
-    PMD.rcPinPool[pHide].root.style.display = 'none';
-  }
+  for (var sHide = svgIdx; sHide < PMD.rcSvgPool.length; sHide++) PMD.rcSvgPool[sHide].el.style.display = 'none';
+  for (var pHide = pinIdx; pHide < PMD.rcPinPool.length; pHide++) PMD.rcPinPool[pHide].root.style.display = 'none';
 
-  if (arrowCandidates.length > 0 && !anyTargetVisibleUncovered) {
-    var minX = 255, maxX = Math.max(280, rect.width - 130);
-    var minY = 85, maxY = Math.max(120, rect.height - 85);
+  if (arrowCandidates.length > 0 && !anyTargetUncovered) {
+    var minX = 260, maxX = Math.max(285, rect.width - 130), minY = 88, maxY = Math.max(120, rect.height - 85);
     var cbx = (minX + maxX) * 0.5, cby = (minY + maxY) * 0.5;
     var bestC = arrowCandidates[0], bestDist = Infinity;
     for (var ac = 0; ac < arrowCandidates.length; ac++) {
       var d2 = Math.hypot(arrowCandidates[ac].cx - cbx, arrowCandidates[ac].cy - cby);
       if (d2 < bestDist) { bestDist = d2; bestC = arrowCandidates[ac]; }
     }
-    var dx = bestC.cx - cbx, dy = bestC.cy - cby;
-    var ang = Math.atan2(dy, dx) * 180 / Math.PI;
+    var dx = bestC.cx - cbx, dy = bestC.cy - cby, ang = Math.atan2(dy, dx) * 180 / Math.PI;
     var hw = (maxX - minX) * 0.5, hh = (maxY - minY) * 0.5;
     var k = Math.min(1, Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : 9999, Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : 9999);
     edgeEl.style.display = 'inline-flex';
-    edgeEl.style.left = (cbx + dx * k).toFixed(1) + 'px';
-    edgeEl.style.top = (cby + dy * k).toFixed(1) + 'px';
+    edgeEl.style.left = (cbx + dx * k).toFixed(1) + 'px'; edgeEl.style.top = (cby + dy * k).toFixed(1) + 'px';
     edgeEl.querySelector('.pm-rc-edge-lbl').textContent = arrowLabel;
     edgeEl.querySelector('.pm-rc-arrow').style.transform = 'rotate(' + ang.toFixed(1) + 'deg)';
   } else {
@@ -5578,18 +5684,329 @@ PMD.renderRcLegoFrame = function () {
 PMD.bootRcLegoGuide = function () {
   PMD.injectRcBoxStyles();
   PMD.injectRcOverlayStyles();
-  var ok1 = PMD.bindRcBoxEvents();
-  var ok2 = PMD.installRcModeHooks();
+  var ok1 = PMD.bindRcBoxEvents(), ok2 = PMD.installRcModeHooks();
   if (!ok1 || !ok2) {
-    var tries = 0;
-    var t = setInterval(function () {
+    var tries = 0, t = setInterval(function () {
       tries++;
-      var a = PMD.bindRcBoxEvents();
-      var b = PMD.installRcModeHooks();
-      if ((a && b) || tries > 80) clearInterval(t);
+      if ((PMD.bindRcBoxEvents() && PMD.installRcModeHooks()) || tries > 80) clearInterval(t);
     }, 250);
   }
 };
 
 PMD.bootRcLegoGuide();
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.RC_BRIDGE_URL = 'http://127.0.0.1:17580/api/rc_step';
+PMD.rcBridgeReady = false;
+PMD.rcMouse = { cx: null, cy: null, ts: 0 };
+PMD.rcAutoBusy = false;
+PMD.rcAutoAbortFlag = false;
+PMD.rcLastAutoKey = '';
+PMD.rcAutoPlaceStatusText = '';
+PMD.rcMouseEventsBound = false;
+
+PMD.getRcViewportOrigin = function () {
+  var canvas = document.querySelector('#openfl-content canvas');
+  var rect = canvas ? canvas.getBoundingClientRect() : null;
+  var innerW = window.innerWidth || 1920, innerH = window.innerHeight || 945;
+  var outerW = window.outerWidth || innerW, outerH = window.outerHeight || 1032;
+  var wDiff = Math.max(0, outerW - innerW);
+  var bLeft = wDiff <= 24 ? Math.round(wDiff / 2) : 0;
+  var bBot = wDiff <= 24 ? Math.round(wDiff / 2) : 0;
+  var chromeTop = Math.max(0, outerH - innerH - bBot);
+  return {
+    originScreenX: (window.screenX || 0) + bLeft,
+    originScreenY: (window.screenY || 0) + chromeTop,
+    rect: rect,
+    dpr: Number(window.devicePixelRatio) || 1
+  };
+};
+
+PMD.sendRcBridgeStep = async function (payload) {
+  var vp = PMD.getRcViewportOrigin();
+  var body = Object.assign({
+    dpr: vp.dpr,
+    originScreenX: vp.originScreenX,
+    originScreenY: vp.originScreenY,
+    mouseClientX: PMD.rcMouse.cx,
+    mouseClientY: PMD.rcMouse.cy,
+    anchorFreshMs: PMD.rcMouse.ts ? (Date.now() - PMD.rcMouse.ts) : 99999
+  }, payload || {});
+
+  try {
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 3500) : null;
+    var resp = await fetch(PMD.RC_BRIDGE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    if (timer) clearTimeout(timer);
+    if (resp && resp.ok) {
+      var json = await resp.json();
+      if (json && json.ok) PMD.rcBridgeReady = true;
+      return json || { ok: false, reason: 'empty' };
+    }
+  } catch (e) {}
+
+  try {
+    var b64 = btoa(unescape(encodeURIComponent(JSON.stringify(body)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    var r2 = await fetch(PMD.RC_BRIDGE_URL + '?d=' + encodeURIComponent(b64));
+    if (r2 && r2.ok) {
+      var j2 = await r2.json();
+      if (j2 && j2.ok) PMD.rcBridgeReady = true;
+      return j2 || { ok: false, reason: 'empty' };
+    }
+  } catch (e2) {}
+
+  PMD.rcBridgeReady = false;
+  return { ok: false, reason: 'bridge_unreachable' };
+};
+
+PMD.probeRcDispecerBridge = async function () {
+  var res = await PMD.sendRcBridgeStep({ op: 'ping' });
+  PMD.rcBridgeReady = Boolean(res && res.ok);
+  if (document.getElementById('PmRcLegoBox') && typeof PMD.renderRcLegoBoxBody === 'function') {
+    PMD.renderRcLegoBoxBody();
+  }
+  return PMD.rcBridgeReady;
+};
+
+PMD.abortRcAutoPlace = function () {
+  PMD.rcAutoAbortFlag = true;
+  PMD.rcAutoPlaceStatusText = '';
+};
+
+PMD.onRcAutoPlaceToggledOn = async function () {
+  PMD.rcAutoAbortFlag = false;
+  PMD.rcLastAutoKey = '';
+  var ok = await PMD.probeRcDispecerBridge();
+  if (!ok) {
+    PMD.rcViewOpts.autoPlace = false;
+    PMD.renderRcLegoBoxBody();
+    if (globalThis.FH && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
+      FH.HTML.ShowToastMsg({ head: '⚠️ Dispečer neběží', text: 'Spusť nejprve aplikaci PmCbDispecer ve Windows (port 17580), aby mohla ovládat Win32 myš.', type: 'warning', hideAfter: 4500 });
+    }
+  }
+};
+
+PMD.computeRcSafeCanvasPoint = function (rect) {
+  var minX = 275, maxX = Math.max(320, rect.width - 90);
+  var minY = 95, maxY = Math.max(150, rect.height - 80);
+  var box = document.getElementById('PmRcLegoBox');
+  if (box && box.style.display !== 'none' && typeof box.getBoundingClientRect === 'function') {
+    var br = box.getBoundingClientRect();
+    if (br.width > 40 && br.height > 40) {
+      var bx1 = br.left - rect.left, bx2 = br.right - rect.left;
+      if (bx1 > rect.width * 0.45) maxX = Math.max(minX + 80, Math.min(maxX, bx1 - 30));
+      else if (bx2 < rect.width * 0.55) minX = Math.min(maxX - 80, Math.max(minX, bx2 + 30));
+    }
+  }
+  return { minX: minX, maxX: maxX, minY: minY, maxY: maxY, cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5 };
+};
+
+PMD.panRcTileIntoSafeView = async function (tx, ty, sessionId, firstDelayMs) {
+  for (var stroke = 0; stroke < 4; stroke++) {
+    if (PMD.rcAutoAbortFlag || !PMD.isReconstructionModeActive() || !PMD.rcLegoEnabled) return false;
+    var canvas = document.querySelector('#openfl-content canvas');
+    var rect = canvas ? canvas.getBoundingClientRect() : null;
+    var scene = rect ? PMD.getActiveIsoScene() : null;
+    var basis = scene ? PMD.computeIsoBasis(scene, rect) : null;
+    if (!basis || !rect) return false;
+
+    var pt = basis.project(tx, ty);
+    if (!PMD.isRcPointOccluded(pt.x, pt.y, rect)) return true;
+
+    var safe = PMD.computeRcSafeCanvasPoint(rect);
+    var needDx = safe.cx - pt.x, needDy = safe.cy - pt.y;
+    var maxSpanX = Math.max(90, (safe.maxX - safe.minX) * 0.42);
+    var maxSpanY = Math.max(75, (safe.maxY - safe.minY) * 0.42);
+    var scale = Math.min(1, maxSpanX / Math.max(1, Math.abs(needDx) * 0.5), maxSpanY / Math.max(1, Math.abs(needDy) * 0.5));
+    var dragDx = needDx * scale, dragDy = needDy * scale;
+    if (Math.hypot(dragDx, dragDy) < 28) return true;
+
+    var x1 = rect.left + safe.cx - dragDx * 0.5, y1 = rect.top + safe.cy - dragDy * 0.5;
+    var x2 = rect.left + safe.cx + dragDx * 0.5, y2 = rect.top + safe.cy + dragDy * 0.5;
+
+    var res = await PMD.sendRcBridgeStep({
+      op: 'pan', sessionId: sessionId,
+      delayMs: (stroke === 0) ? firstDelayMs : 45,
+      x1: x1, y1: y1, x2: x2, y2: y2
+    });
+    if (!res || !res.ok) return false;
+    await new Promise(function (r) { setTimeout(r, 70); });
+  }
+  return true;
+};
+
+PMD.runRcAutoPlaceEntity = async function (initialHeld) {
+  if (PMD.rcAutoBusy || !initialHeld || initialHeld.isStreet) return;
+  var ev = PMD.rcEval || PMD.evaluateRcLegoState();
+  if (!ev) return;
+  var slots = ev.unplacedByMeta[initialHeld.metaId] || [];
+  if (slots.length === 0) return;
+
+  PMD.rcAutoBusy = true;
+  PMD.rcAutoAbortFlag = false;
+  var sessionId = 'rc_' + initialHeld.entityId + '_' + Date.now();
+
+  try {
+    var canvas = document.querySelector('#openfl-content canvas');
+    var rect = canvas ? canvas.getBoundingClientRect() : null;
+    var scene = rect ? PMD.getActiveIsoScene() : null;
+    var basis = scene ? PMD.computeIsoBasis(scene, rect) : null;
+    if (!basis || !rect) return;
+
+    var safe = PMD.computeRcSafeCanvasPoint(rect);
+    var chosen = slots[0], bestScore = Infinity;
+    for (var i = 0; i < slots.length; i++) {
+      var p = basis.project(slots[i].x + slots[i].width * 0.5, slots[i].y + slots[i].length * 0.5);
+      var occ = PMD.isRcPointOccluded(p.x, p.y, rect);
+      var score = Math.hypot(p.x - safe.cx, p.y - safe.cy) + (occ ? 5000 : 0);
+      if (score < bestScore) { bestScore = score; chosen = slots[i]; }
+    }
+
+    PMD.rcAutoPlaceStatusText = 'Pokládám ' + chosen.name + ' na [' + chosen.x + ', ' + chosen.y + ']…';
+    PMD.updateRcHeldBanner(initialHeld);
+
+    var reactionMs = 265 + Math.floor(Math.random() * 165);
+    var midTx = chosen.x + chosen.width * 0.5, midTy = chosen.y + chosen.length * 0.5;
+    var firstPt = basis.project(midTx, midTy);
+    var didPan = false;
+
+    if (PMD.isRcPointOccluded(firstPt.x, firstPt.y, rect)) {
+      didPan = true;
+      var panOk = await PMD.panRcTileIntoSafeView(midTx, midTy, sessionId, reactionMs);
+      if (!panOk) return;
+    }
+
+    var stillHeld = PMD.getRcHeldEntity();
+    if (!stillHeld || stillHeld.entityId !== initialHeld.entityId || PMD.rcAutoAbortFlag || !PMD.rcViewOpts.autoPlace) return;
+
+    rect = canvas.getBoundingClientRect();
+    scene = PMD.getActiveIsoScene();
+    basis = scene ? PMD.computeIsoBasis(scene, rect) : null;
+    if (!basis) return;
+
+    var aimPt = basis.project(midTx, midTy);
+    var curAimX = rect.left + aimPt.x, curAimY = rect.top + aimPt.y;
+    var mvRes = await PMD.sendRcBridgeStep({
+      op: 'move', sessionId: sessionId, fine: false,
+      delayMs: didPan ? 55 : reactionMs,
+      tx: curAimX, ty: curAimY
+    });
+    if (!mvRes || !mvRes.ok) return;
+
+    for (var nudge = 0; nudge < 3; nudge++) {
+      await new Promise(function (r) { setTimeout(r, 42); });
+      var hNow = PMD.getRcHeldEntity();
+      if (!hNow || hNow.entityId !== initialHeld.entityId || PMD.rcAutoAbortFlag || !PMD.rcViewOpts.autoPlace) return;
+      if (hNow.tileX === chosen.x && hNow.tileY === chosen.y) {
+        await PMD.sendRcBridgeStep({ op: 'click', sessionId: sessionId });
+        return;
+      }
+      if (hNow.tileX === null || hNow.tileY === null || nudge === 2) break;
+      rect = canvas.getBoundingClientRect();
+      scene = PMD.getActiveIsoScene();
+      basis = scene ? PMD.computeIsoBasis(scene, rect) : null;
+      if (!basis) return;
+      var dtx = chosen.x - hNow.tileX, dty = chosen.y - hNow.tileY;
+      curAimX += dtx * basis.ux + dty * basis.vx;
+      curAimY += dtx * basis.uy + dty * basis.vy;
+      var nRes = await PMD.sendRcBridgeStep({ op: 'move', sessionId: sessionId, fine: true, delayMs: 35, tx: curAimX, ty: curAimY });
+      if (!nRes || !nRes.ok) return;
+    }
+  } finally {
+    PMD.rcAutoPlaceStatusText = '';
+    PMD.rcAutoBusy = false;
+  }
+};
+
+PMD.autoLayRcStreetRun = async function (runKey) {
+  if (PMD.rcAutoBusy || !PMD.isReconstructionModeActive() || !PMD.rcLegoEnabled) return;
+  var ev = PMD.rcEval || PMD.evaluateRcLegoState();
+  if (!ev) return;
+  var run = null;
+  for (var i = 0; i < ev.streetRuns.length; i++) {
+    if (ev.streetRuns[i].key === runKey) { run = ev.streetRuns[i]; break; }
+  }
+  if (!run) return;
+
+  PMD.rcAutoBusy = true;
+  PMD.rcAutoAbortFlag = false;
+  var sessionId = 'rc_st_' + Date.now();
+  try {
+    PMD.rcAutoPlaceStatusText = 'Natahuji Pás #' + run.runNum + ' [' + run.startX + ',' + run.startY + '] ➔ [' + run.endX + ',' + run.endY + ']…';
+    PMD.updateRcHeldBanner(null);
+
+    if (!(await PMD.panRcTileIntoSafeView(run.startX + 0.5, run.startY + 0.5, sessionId, 220))) return;
+    var canvas = document.querySelector('#openfl-content canvas');
+    var rect = canvas.getBoundingClientRect();
+    var basis = PMD.computeIsoBasis(PMD.getActiveIsoScene(), rect);
+    if (!basis) return;
+    var p1 = basis.project(run.startX + 0.5, run.startY + 0.5);
+    var m1 = await PMD.sendRcBridgeStep({ op: 'move', sessionId: sessionId, delayMs: 80, tx: rect.left + p1.x, ty: rect.top + p1.y });
+    if (!m1 || !m1.ok || PMD.rcAutoAbortFlag) return;
+    var c1 = await PMD.sendRcBridgeStep({ op: 'click', sessionId: sessionId });
+    if (!c1 || !c1.ok || run.count <= 1) return;
+
+    if (!(await PMD.panRcTileIntoSafeView(run.endX + 0.5, run.endY + 0.5, sessionId, 140))) return;
+    rect = canvas.getBoundingClientRect();
+    basis = PMD.computeIsoBasis(PMD.getActiveIsoScene(), rect);
+    if (!basis) return;
+    var p2 = basis.project(run.endX + 0.5, run.endY + 0.5);
+    var m2 = await PMD.sendRcBridgeStep({ op: 'move', sessionId: sessionId, delayMs: 90, tx: rect.left + p2.x, ty: rect.top + p2.y });
+    if (!m2 || !m2.ok || PMD.rcAutoAbortFlag) return;
+    await PMD.sendRcBridgeStep({ op: 'click', sessionId: sessionId });
+  } finally {
+    PMD.rcAutoPlaceStatusText = '';
+    PMD.rcAutoBusy = false;
+  }
+};
+
+PMD.checkRcAutoPlaceTick = function (held) {
+  if (!held) { PMD.rcLastAutoKey = ''; return; }
+  if (!PMD.rcViewOpts.autoPlace || PMD.rcAutoBusy || held.isStreet) return;
+  var key = String(held.entityId);
+  if (key === PMD.rcLastAutoKey) return;
+  PMD.rcLastAutoKey = key;
+  PMD.runRcAutoPlaceEntity(held);
+};
+
+PMD.bindRcMouseTracker = function () {
+  if (PMD.rcMouseEventsBound) return;
+  window.addEventListener('mousemove', function (e) {
+    PMD.rcMouse.cx = e.clientX; PMD.rcMouse.cy = e.clientY; PMD.rcMouse.ts = Date.now();
+  }, true);
+  window.addEventListener('mousedown', function (e) {
+    PMD.rcMouse.cx = e.clientX; PMD.rcMouse.cy = e.clientY; PMD.rcMouse.ts = Date.now();
+    if (e.button === 2) { PMD.rcStreetDrag = null; PMD.abortRcAutoPlace(); return; }
+    if (e.button !== 0 || !PMD.rcLegoEnabled || !PMD.isReconstructionModeActive()) return;
+    if (e.target && e.target.closest && e.target.closest('.window-box, #hammerBar, #forgehammer-hud')) return;
+    var ev = PMD.rcEval, t = PMD.rcLastMouseTile;
+    if (!ev || !t || PMD.getRcHeldEntity()) return;
+    if (PMD.rcStreetDrag) { PMD.rcStreetDrag = null; return; }
+    for (var i = 0; i < ev.streetRuns.length; i++) {
+      var r = ev.streetRuns[i];
+      if (r.count <= 1) continue;
+      if (t.tx === r.startX && t.ty === r.startY) {
+        PMD.rcStreetDrag = { key: r.key, runNum: r.runNum, startX: r.startX, startY: r.startY, endX: r.endX, endY: r.endY, count: r.count };
+        return;
+      }
+      if (t.tx === r.endX && t.ty === r.endY) {
+        PMD.rcStreetDrag = { key: r.key, runNum: r.runNum, startX: r.endX, startY: r.endY, endX: r.startX, endY: r.startY, count: r.count };
+        return;
+      }
+    }
+  }, true);
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { PMD.rcStreetDrag = null; PMD.abortRcAutoPlace(); }
+  }, true);
+  PMD.rcMouseEventsBound = true;
+};
+
+PMD.bindRcMouseTracker();
 })();

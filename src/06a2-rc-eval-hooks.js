@@ -30,7 +30,7 @@ PMD.findRcMenuLocation = function (metaId, metaType) {
   return { tab: gTab, tabLabel: PMD.RC_TAB_LABELS[gTab] || '', page: null, slot: null, sortRank: 90000 };
 };
 
-PMD.buildRcStreetRuns = function (unplacedStreets) {
+PMD.buildRcStreetRuns = function (unplacedStreets, thCenter, ownedByMeta) {
   var byMeta1x1 = {}, runs = [];
   for (var i = 0; i < unplacedStreets.length; i++) {
     var s = unplacedStreets[i];
@@ -70,7 +70,40 @@ PMD.buildRcStreetRuns = function (unplacedStreets) {
       }
     }
   }
-  runs.sort(function (a, b) { return (b.count - a.count) || (a.y1 - b.y1) || (a.x1 - b.x1); });
+
+  var distToTh = function (r) {
+    if (!thCenter) return 0;
+    var nearX = Math.max(r.x1, Math.min(r.x2, thCenter.x));
+    var nearY = Math.max(r.y1, Math.min(r.y2, thCenter.y));
+    return Math.hypot(nearX - thCenter.x, nearY - thCenter.y);
+  };
+
+  for (var ri = 0; ri < runs.length; ri++) {
+    var rn = runs[ri];
+    rn.thDist = distToTh(rn);
+    if (thCenter && !rn.is2x2 && Math.hypot(rn.x2 - thCenter.x, rn.y2 - thCenter.y) + 1.5 < Math.hypot(rn.x1 - thCenter.x, rn.y1 - thCenter.y)) {
+      rn.startX = rn.x2; rn.startY = rn.y2; rn.endX = rn.x1; rn.endY = rn.y1;
+    } else {
+      rn.startX = rn.x1; rn.startY = rn.y1; rn.endX = rn.x2; rn.endY = rn.y2;
+    }
+  }
+
+  runs.sort(function (a, b) {
+    var aTouch = a.thDist <= 5.5 ? 0 : 1, bTouch = b.thDist <= 5.5 ? 0 : 1;
+    if (aTouch !== bTouch) return aTouch - bTouch;
+    return (b.count - a.count) || (a.thDist - b.thDist) || (a.y1 - b.y1) || (a.x1 - b.x1);
+  });
+
+  var locCache = {};
+  for (var idx = 0; idx < runs.length; idx++) {
+    var rItem = runs[idx];
+    if (!locCache[rItem.metaId]) locCache[rItem.metaId] = PMD.findRcMenuLocation(rItem.metaId, 'street');
+    var own = (ownedByMeta && ownedByMeta[rItem.metaId]) || { total: 0, placed: 0, stored: 0 };
+    rItem.runNum = idx + 1;
+    rItem.key = rItem.metaId + ':' + rItem.x1 + ',' + rItem.y1 + '->' + rItem.x2 + ',' + rItem.y2;
+    rItem.menuLoc = locCache[rItem.metaId];
+    rItem.storedInInv = own.stored;
+  }
   return runs;
 };
 
@@ -86,6 +119,7 @@ PMD.evaluateRcLegoState = function () {
   var slots = [];
   var totalB = 0, totalS = 0;
   var plannedCountByMeta = {};
+  var thCenter = null;
 
   for (var i = 0; i < PMD.rcPlan.entries.length; i++) {
     var e = PMD.rcPlan.entries[i];
@@ -99,6 +133,9 @@ PMD.evaluateRcLegoState = function () {
       x: x, y: y, width: meta.width, length: meta.length, isStreet: meta.isStreet,
       placed: false, placedEntityId: null
     };
+    if (meta.type === 'main_building') {
+      thCenter = { x: x + meta.width * 0.5, y: y + meta.length * 0.5 };
+    }
     slotByKey[key] = slot;
     slots.push(slot);
     plannedCountByMeta[metaId] = (plannedCountByMeta[metaId] || 0) + 1;
@@ -187,6 +224,11 @@ PMD.evaluateRcLegoState = function () {
     PMD.rcSelectedMetaId = '';
   }
 
+  var streetRuns = PMD.buildRcStreetRuns(unplacedStreets, thCenter, ownedByMeta);
+  if (PMD.rcSelectedRunKey && !streetRuns.some(function (r) { return r.key === PMD.rcSelectedRunKey; })) {
+    PMD.rcSelectedRunKey = '';
+  }
+
   PMD.rcEval = {
     totalBuildings: totalB,
     placedBuildings: placedB,
@@ -194,10 +236,11 @@ PMD.evaluateRcLegoState = function () {
     totalStreets: totalS,
     placedStreets: placedS,
     remainingStreets: totalS - placedS,
+    streetsFirstActive: (totalS - placedS) > 0,
     ownedByMeta: ownedByMeta,
     unplacedByMeta: unplacedByMeta,
     remainingGroups: remainingGroups,
-    streetRuns: PMD.buildRcStreetRuns(unplacedStreets),
+    streetRuns: streetRuns,
     misplaced: misplaced,
     allRemainingBuildingSlots: allRemainingBuildingSlots
   };
@@ -222,8 +265,13 @@ PMD.exitReconstructionLegoMode = function () {
   PMD.inReconstructionMode = false;
   PMD.rcMenuSeenOnStage = false;
   PMD.rcLegoEnabled = false;
+  PMD.rcViewOpts.autoPlace = false;
+  PMD.rcStreetDrag = null;
+  PMD.rcSelectedMetaId = '';
+  PMD.rcSelectedRunKey = '';
   PMD.rcDraft = {};
   PMD.rcEval = null;
+  if (typeof PMD.abortRcAutoPlace === 'function') PMD.abortRcAutoPlace();
   if (typeof PMD.stopRcLegoOverlay === 'function') PMD.stopRcLegoOverlay();
   var box = document.getElementById('PmRcLegoBox');
   if (box) box.remove();
@@ -245,6 +293,7 @@ PMD.installRcModeHooks = function () {
     FH.proxy.addRequestHandler('CityReconstructionService', 'saveDraft', function (data) {
       if (!PMD.inReconstructionMode) PMD.inReconstructionMode = true;
       PMD.actualIsoGrid = 'reconstruction';
+      PMD.rcStreetDrag = null;
       var changes = (data && Array.isArray(data.requestData) && Array.isArray(data.requestData[0])) ? data.requestData[0] : [];
       PMD.applyRcSaveDraftPatch(changes);
       PMD.evaluateRcLegoState();
