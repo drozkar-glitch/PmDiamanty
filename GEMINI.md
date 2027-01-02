@@ -30,6 +30,8 @@ Samostatný rozšiřující modul pro doplněk **Forge Hammer** ve hře **Forge 
 14. `src/05d-dia-wells-radar.js` — Přepínací tlačítko **`Studánky a budovy s diamanty (Radar)` (`#pmDiaWells-Btn`)** s 3D ikonou studánky a diamantu v boční liště `FH.menu`, živým počítadlem budov s diamanty a 1-klik izometrickým radarem `💎 +50` přímo nad všemi studánkami, fontánami a dalšími budovami v živém městě (u dokončených i teprve běžících výrob, vč. označení `2×` pro Modrou galaxii a šipek mimo záběr).
 
 ## Poslední hotové změny
+- **v1.3.2 (2027-01-02):**
+  - Opraveno překrytí vrstvy studánek `#pm-diawells-layer` herním plátnem FoE (`src/05d-dia-wells-radar.js`): zvýšen `z-index` z `99` na **`100`** (umístění v DOM hned za `#container`, shodně s funkčním terčem u spadlých budov) a sjednocen vzhled na stejný pulzující terč **`🎯`** (čárkovaný svítící půdorys budovy, paprsek, pulzující kruh, skákající `🎯` a štítek se jménem budovy, `💎 +50` a zbývajícím časem / `✅ Hotovo`).
 - **v1.3.1 (2027-01-02):**
   - Opraveno vykreslování radaru studánek (`#pm-diawells-layer`) i terče budovy (`#pm-city-target-layer`) v živém městě (`src/05b-city-target-overlay.js`, `src/05d-dia-wells-radar.js`): přidáno vlastní sledování skutečně otevřené mřížky města (`PMD.actualIsoGrid`), které neblokuje zobrazení ve městě, když Forge Hammer po `F5` při běžících Kvantových invazích přepíše `FH.ActiveMap` na `'guild_raids'` nebo po návratu z CB nechá `'gg'`; projekce souřadnic přepsána na celočíselnou matici `(0,0)/(1,0)/(0,1)` kompatibilní i s lichými rozměry budov (`3×3` Studánky/Fontány, `3×2` Malé studánky, `5×5` Vraní hnízdo) a sdíleným bodem `isoToScreen`; doplněna naváděcí šipka i pro budovy zakryté otevřeným oknem `#citymapExtra`.
 - **v1.3.0 (2027-01-02):**

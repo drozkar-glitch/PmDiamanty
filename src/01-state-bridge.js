@@ -3,7 +3,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.3.1';
+PMD.VERSION = '1.3.2';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 PMD.PAGE_BOOT_TS = Date.now();
