@@ -9,7 +9,7 @@
 
 var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
 
-PMD.VERSION = '1.1.4';
+PMD.VERSION = '1.2.0';
 PMD.BRIDGE_MSG_TYPE = '__PM_DIA_BRIDGE__';
 PMD.MAX_TRANSACTIONS = 25000;
 PMD.PAGE_BOOT_TS = Date.now();
@@ -2579,4 +2579,760 @@ PMD.bindBoxEvents = function () {
     PMD.mutateLedger(function (fresh) { fresh.transactions = []; return true; });
   });
 };
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.ascendedMenuHooked = false;
+PMD.ascendedProxyHooked = false;
+PMD.ascendedRefreshTimer = null;
+PMD.FIXED_BUILDING_TYPES = ['off_grid', 'impediment', 'outpost_ship', 'hub_main', 'hub_part', 'friends_tavern'];
+
+PMD.ASCENDED_ICON_SVG = [
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">',
+  '<defs>',
+  '<radialGradient id="pmaGlow" cx="50%" cy="50%" r="50%">',
+  '<stop offset="0%" stop-color="#fbbf24" stop-opacity="0.48"/>',
+  '<stop offset="100%" stop-color="#b45309" stop-opacity="0"/>',
+  '</radialGradient>',
+  '<linearGradient id="pmaFrame" x1="0%" y1="0%" x2="100%" y2="100%">',
+  '<stop offset="0%" stop-color="#fef3c7"/>',
+  '<stop offset="45%" stop-color="#f59e0b"/>',
+  '<stop offset="100%" stop-color="#78350f"/>',
+  '</linearGradient>',
+  '<linearGradient id="pmaGlass" x1="20%" y1="0%" x2="85%" y2="100%">',
+  '<stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.92"/>',
+  '<stop offset="50%" stop-color="#7dd3fc" stop-opacity="0.42"/>',
+  '<stop offset="100%" stop-color="#0369a1" stop-opacity="0.68"/>',
+  '</linearGradient>',
+  '<linearGradient id="pmaSand" x1="50%" y1="0%" x2="50%" y2="100%">',
+  '<stop offset="0%" stop-color="#fef08a"/>',
+  '<stop offset="55%" stop-color="#f59e0b"/>',
+  '<stop offset="100%" stop-color="#b45309"/>',
+  '</linearGradient>',
+  '<linearGradient id="pmaArrow" x1="50%" y1="0%" x2="50%" y2="100%">',
+  '<stop offset="0%" stop-color="#6ee7b7"/>',
+  '<stop offset="50%" stop-color="#10b981"/>',
+  '<stop offset="100%" stop-color="#065f46"/>',
+  '</linearGradient>',
+  '</defs>',
+  '<circle cx="32" cy="32" r="29" fill="url(#pmaGlow)"/>',
+  '<rect x="13" y="8" width="38" height="6" rx="3" fill="url(#pmaFrame)" stroke="#fde68a" stroke-width="1"/>',
+  '<rect x="13" y="50" width="38" height="6" rx="3" fill="url(#pmaFrame)" stroke="#fde68a" stroke-width="1"/>',
+  '<path d="M17,14 L17,50" stroke="url(#pmaFrame)" stroke-width="2.6" stroke-linecap="round"/>',
+  '<path d="M47,14 L47,50" stroke="url(#pmaFrame)" stroke-width="2.6" stroke-linecap="round"/>',
+  '<path d="M19,14 C19,24 27,29 30,32 C27,35 19,40 19,50 L45,50 C45,40 37,35 34,32 C37,29 45,24 45,14 Z" fill="url(#pmaGlass)" stroke="#bae6fd" stroke-width="1.2"/>',
+  '<path d="M23,21 C24.5,25.5 28.5,28.5 32,30.5 C35.5,28.5 39.5,25.5 41,21 Z" fill="url(#pmaSand)"/>',
+  '<line x1="32" y1="30.5" x2="32" y2="43" stroke="#fde047" stroke-width="2" stroke-linecap="round"/>',
+  '<path d="M21,49 C22,43.5 27,40.5 32,40.5 C37,40.5 42,43.5 43,49 Z" fill="url(#pmaSand)"/>',
+  '<path d="M22,16 C22,22 26,26 29,29" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.7"/>',
+  '<polygon points="49,6 59,17 53.5,17 53.5,28 44.5,28 44.5,17 39,17" fill="url(#pmaArrow)" stroke="#d1fae5" stroke-width="1.2" stroke-linejoin="round"/>',
+  '</svg>'
+].join('');
+
+PMD.ASCENDED_ICON_DATA_URI = 'data:image/svg+xml;utf8,' + encodeURIComponent(PMD.ASCENDED_ICON_SVG);
+
+PMD.injectAscendedStyles = function () {
+  if (document.getElementById('pm-ascended-hud-styles')) return;
+
+  var css = [
+    '#pmAscended-Btn > span.pm-asc-btn-icon,',
+    '#setting-pmAscended-Btn > span {',
+    '  display: block;',
+    '  width: 100%;',
+    '  height: 100%;',
+    '  background-image: url("' + PMD.ASCENDED_ICON_DATA_URI + '") !important;',
+    '  background-repeat: no-repeat !important;',
+    '  background-position: center center !important;',
+    '  background-size: 78% 78% !important;',
+    '  cursor: pointer;',
+    '}',
+    '#pmAscended-Btn:hover > span.pm-asc-btn-icon,',
+    '#setting-pmAscended-Btn:hover > span {',
+    '  filter: brightness(1.15) drop-shadow(0 0 5px rgba(251, 191, 36, 0.65));',
+    '}',
+    '#pm-ascended-counter.hud-counter {',
+    '  pointer-events: none;',
+    '  font-weight: 700;',
+    '  letter-spacing: -0.2px;',
+    '  padding: 0 4px;',
+    '  min-width: 16px;',
+    '  text-align: center;',
+    '  transition: background-color 0.2s ease, color 0.2s ease;',
+    '}',
+    '#pm-ascended-counter.pm-asc-cnt-danger {',
+    '  background: linear-gradient(180deg, #ef4444, #991b1b) !important;',
+    '  color: #ffffff !important;',
+    '  border: 1px solid #fca5a5 !important;',
+    '}',
+    '#pm-ascended-counter.pm-asc-cnt-warn {',
+    '  background: linear-gradient(180deg, #f59e0b, #b45309) !important;',
+    '  color: #ffffff !important;',
+    '  border: 1px solid #fde68a !important;',
+    '}',
+    '#citymapExtraBody .foe-table tbody tr {',
+    '  cursor: pointer;',
+    '  transition: background-color 0.14s ease;',
+    '}',
+    '#citymapExtraBody .foe-table tbody tr.pm-city-target-selected {',
+    '  background: rgba(245, 158, 11, 0.26) !important;',
+    '  box-shadow: inset 3px 0 0 #fbbf24;',
+    '}',
+    '#citymapExtraBody .foe-table tbody tr.pm-city-target-selected td:first-child {',
+    '  color: #fde68a !important;',
+    '  font-weight: 700;',
+    '}',
+    '#citymapExtraBody .foe-table tbody tr.pm-city-target-selected td:first-child::before {',
+    '  content: "🎯 ";',
+    '}'
+  ].join('\n');
+
+  var styleEl = document.createElement('style');
+  styleEl.id = 'pm-ascended-hud-styles';
+  styleEl.textContent = css;
+  (document.head || document.documentElement).appendChild(styleEl);
+};
+
+PMD.isMetaLimitedBuilding = function (meta) {
+  var lim = meta && meta.components && meta.components.AllAge && meta.components.AllAge.limited;
+  var cfg = lim && lim.config;
+  if (!cfg) return false;
+  return cfg.expireTime !== undefined || cfg.collectionAmount !== undefined;
+};
+
+PMD.getNowUnixSec = function () {
+  if (globalThis.FH && FH.GameTime && typeof FH.GameTime.get === 'function') {
+    var gt = Number(FH.GameTime.get());
+    if (gt > 1000000000) return gt;
+  }
+  return Math.floor(Date.now() / 1000);
+};
+
+PMD.getAscendedSummary = function () {
+  var res = { ready: false, decayedCount: 0, soonCount: 0, limitedCount: 0, nearestName: '', nearestSec: 0 };
+  if (!globalThis.FH || !FH.Main || !FH.Main.CityMapData || !FH.Main.CityEntities) return res;
+  var entities = FH.Main.CityEntities;
+  var mapVals = Object.values(FH.Main.CityMapData);
+  if (mapVals.length === 0 || Object.keys(entities).length === 0) return res;
+
+  res.ready = true;
+  var nowSec = PMD.getNowUnixSec();
+  var soonLimitSec = nowSec + 48 * 3600;
+
+  for (var i = 0; i < mapVals.length; i++) {
+    var raw = mapVals[i];
+    if (!raw || !raw.cityentity_id) continue;
+    var meta = entities[raw.cityentity_id];
+    if (!meta || meta.type === 'street' || PMD.FIXED_BUILDING_TYPES.indexOf(meta.type) !== -1) continue;
+
+    if (raw.decayedFromCityEntityId !== undefined) {
+      res.decayedCount++;
+      continue;
+    }
+    if (PMD.isMetaLimitedBuilding(meta)) {
+      res.limitedCount++;
+      var decayAt = (raw.type === 'generic_building' && raw.state && raw.state.decaysAt !== undefined)
+        ? Number(raw.state.decaysAt)
+        : 0;
+      if (decayAt > 0) {
+        if (decayAt <= soonLimitSec) res.soonCount++;
+        if (res.nearestSec === 0 || decayAt < res.nearestSec) {
+          res.nearestSec = decayAt;
+          res.nearestName = meta.name || raw.cityentity_id;
+        }
+      }
+    }
+  }
+  return res;
+};
+
+PMD.updateAscendedHudCounter = function () {
+  if (!globalThis.jQuery) return;
+  var $cnt = $('#pm-ascended-counter');
+  if ($cnt.length === 0) return;
+
+  var s = PMD.getAscendedSummary();
+  if (!s.ready) {
+    $cnt.hide();
+    return;
+  }
+
+  $cnt.removeClass('pm-asc-cnt-danger pm-asc-cnt-warn');
+  if (s.decayedCount > 0) {
+    $cnt.text(String(s.decayedCount)).addClass('pm-asc-cnt-danger').show();
+  } else if (s.soonCount > 0) {
+    $cnt.text(String(s.soonCount)).addClass('pm-asc-cnt-warn').show();
+  } else if (s.limitedCount > 0) {
+    $cnt.text(String(s.limitedCount)).show();
+  } else {
+    $cnt.text('0').hide();
+  }
+
+  var tipParts = ['Aktivní: ' + s.limitedCount, 'Do 48 h: ' + s.soonCount, 'Spadlé: ' + s.decayedCount];
+  if (s.nearestName && s.nearestSec > 0 && typeof globalThis.moment === 'function') {
+    tipParts.push('Nejbližší: ' + s.nearestName + ' (' + moment.unix(s.nearestSec).fromNow() + ')');
+  }
+  $('#pmAscended-Btn').attr('data-pma-summary', tipParts.join(' | '));
+};
+
+PMD.prepareCityBuildingData = function () {
+  if (typeof CityMap === 'undefined' || typeof CityBuildings === 'undefined') return false;
+  if (!globalThis.FH || !FH.Main || !FH.Main.CityEntities || Object.keys(FH.Main.CityEntities).length === 0) return false;
+
+  if (FH.ActiveMap === 'OtherPlayer' && CityMap.OtherPlayer && CityMap.OtherPlayer.mapData && Object.keys(CityMap.OtherPlayer.mapData).length > 0) {
+    CityMap.buildingData = CityBuildings.createBuildings(Object.values(CityMap.OtherPlayer.mapData));
+    return true;
+  }
+  if (!FH.Main.CityMapData || Object.keys(FH.Main.CityMapData).length === 0) return false;
+  CityMap.buildingData = CityBuildings.createBuildings(Object.values(FH.Main.CityMapData));
+  return true;
+};
+
+PMD.getActiveExtraTabId = function () {
+  if (!globalThis.jQuery) return 'limited';
+  var onclickAttr = $('#citymapExtraBody .tabs li.active').attr('onclick') || '';
+  var m = String(onclickAttr).match(/buildingGroupList\(['"]([^'"]+)['"]\)/);
+  return (m && m[1]) ? m[1] : 'limited';
+};
+
+PMD.refreshOpenExtraPanel = async function () {
+  if (!globalThis.jQuery || $('#citymapExtra').length === 0) return;
+  var activeEl = document.activeElement;
+  if (activeEl && activeEl.classList && activeEl.classList.contains('nameFilter')) return;
+  if (!PMD.prepareCityBuildingData()) return;
+  var tabId = PMD.getActiveExtraTabId();
+  try {
+    await CityMap.buildingGroupList(tabId);
+    if (typeof PMD.syncSelectedRowInExtra === 'function') PMD.syncSelectedRowInExtra();
+  } catch (e) {}
+};
+
+PMD.toggleAscendedPanel = async function () {
+  if (!globalThis.jQuery || !globalThis.FH) return;
+  if ($('#citymapExtra').length > 0) {
+    if (typeof PMD.clearCityTarget === 'function') PMD.clearCityTarget();
+    if (FH.HTML && typeof FH.HTML.CloseOpenBox === 'function') FH.HTML.CloseOpenBox('citymapExtra');
+    else $('#citymapExtra').remove();
+    return;
+  }
+
+  if (!PMD.prepareCityBuildingData()) {
+    if (FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
+      FH.HTML.ShowToastMsg({
+        head: 'Povznesené budovy',
+        text: 'Data města se ještě načítají — zkus kliknout za okamžik.',
+        type: 'info',
+        hideAfter: 2500
+      });
+    }
+    return;
+  }
+
+  if (FH.HTML && typeof FH.HTML.AddCssFile === 'function') {
+    FH.HTML.AddCssFile('citymap');
+  }
+  if ($('#citymapExtra').length === 0 && FH.HTML && typeof FH.HTML.Box === 'function') {
+    var boxTitle = (typeof FH.t === 'function') ? FH.t('Boxes.CityMap.limited') : 'Ascended/limited buildings';
+    FH.HTML.Box({
+      id: 'citymapExtra',
+      title: boxTitle,
+      dragdrop: true,
+      auto_close: true,
+      resize: true,
+      minimize: true,
+      popout: true
+    });
+  }
+
+  try {
+    await CityMap.buildingGroupList('limited');
+    PMD.updateAscendedHudCounter();
+    if (typeof PMD.syncSelectedRowInExtra === 'function') PMD.syncSelectedRowInExtra();
+  } catch (e) {
+    console.error('[PM] Chyba při otevírání přehledu povznesených budov:', e);
+  }
+};
+
+PMD.scheduleAscendedDataRefresh = function () {
+  if (PMD.ascendedRefreshTimer) clearTimeout(PMD.ascendedRefreshTimer);
+  PMD.ascendedRefreshTimer = setTimeout(function () {
+    PMD.ascendedRefreshTimer = null;
+    PMD.updateAscendedHudCounter();
+    PMD.refreshOpenExtraPanel();
+    if (typeof PMD.refreshActiveCityTargetData === 'function') PMD.refreshActiveCityTargetData();
+  }, 850);
+};
+
+PMD.installAscendedProxyHooks = function () {
+  if (PMD.ascendedProxyHooked) return true;
+  if (!globalThis.FH || !FH.proxy || typeof FH.proxy.addCustomHandler !== 'function') return false;
+  var trigger = function () { PMD.scheduleAscendedDataRefresh(); };
+  FH.proxy.addCustomHandler('CityMapUpdated', trigger);
+  FH.proxy.addCustomHandler('InventoryUpdated', trigger);
+  FH.proxy.addCustomHandler('ActiveMapUpdated', function () { PMD.updateAscendedHudCounter(); });
+  if (typeof FH.proxy.addHandler === 'function') {
+    FH.proxy.addHandler('StartupService', 'getData', trigger);
+    FH.proxy.addHandler('CityMapService', 'all', trigger);
+  }
+  PMD.ascendedProxyHooked = true;
+  return true;
+};
+
+PMD.registerAscendedMenuButton = function () {
+  if (PMD.ascendedMenuHooked) return true;
+  if (!globalThis.FH || !FH.menu || !globalThis.jQuery) return false;
+
+  var prevBuild = FH.menu.BuildItemsData;
+  FH.menu.BuildItemsData = function () {
+    var list = typeof prevBuild === 'function' ? prevBuild.apply(this, arguments) : [];
+    if (!list.some(function (x) { return x && x.id === 'pmAscended'; })) {
+      list.push({
+        id: 'pmAscended',
+        title: 'Povznesené a limitované budovy',
+        description: 'Přímé otevření přehledu povznesených/limitovaných budov bez velké mapy města. Kliknutí na řádek rozsvítí terč 🎯 přímo nad budovou ve městě.'
+      });
+    }
+    return list;
+  };
+  FH.menu.ItemsData = FH.menu.BuildItemsData();
+
+  FH.menu.pmAscended_Btn = function () {
+    var btn = FH.menu.MakeButton('pmAscended');
+    var $icon = $('<span class="pm-asc-btn-icon" />').on('click', function () {
+      PMD.toggleAscendedPanel();
+    });
+    btn.append($icon, $('<span id="pm-ascended-counter" class="hud-counter" style="display:none">0</span>'));
+    setTimeout(function () { PMD.updateAscendedHudCounter(); }, 0);
+    return btn;
+  };
+
+  var hiddenRaw = (FH.Storage && typeof FH.Storage.getItem === 'function') ? FH.Storage.getItem('MenuHiddenItems') : null;
+  var hiddenArr = [];
+  if (hiddenRaw) { try { hiddenArr = JSON.parse(hiddenRaw) || []; } catch (e) { hiddenArr = []; } }
+
+  if (Array.isArray(FH.menu.Items) && FH.menu.Items.indexOf('pmAscended') === -1 && hiddenArr.indexOf('pmAscended') === -1) {
+    var diaIdx = FH.menu.Items.indexOf('pmDiamonds');
+    if (diaIdx !== -1) FH.menu.Items.splice(diaIdx + 1, 0, 'pmAscended');
+    else FH.menu.Items.unshift('pmAscended');
+  }
+
+  window.addEventListener('forgehammer#menu_loaded', function () { PMD.updateAscendedHudCounter(); });
+  window.addEventListener('forgehammer#StartUpDone', function () { PMD.scheduleAscendedDataRefresh(); });
+  window.addEventListener('forgehammer#loaded', function () { PMD.scheduleAscendedDataRefresh(); });
+
+  if (($('#forgehammer-hud-slider').length > 0 || $('#menu_boxBody').length > 0) && $('#pmAscended-Btn').length === 0) {
+    if (hiddenArr.indexOf('pmAscended') === -1 && typeof FH.menu.SwitchMenu === 'function') {
+      FH.menu.SwitchMenu((FH.Main && FH.Main.SelectedMenu) ? FH.Main.SelectedMenu : (FH.menu.selectedMenu || 'RightBar'));
+    }
+  }
+
+  PMD.ascendedMenuHooked = true;
+  PMD.updateAscendedHudCounter();
+  return true;
+};
+
+PMD.bootAscendedHudButton = function () {
+  PMD.injectAscendedStyles();
+  if (!PMD.installAscendedProxyHooks() || !PMD.registerAscendedMenuButton()) {
+    var tries = 0;
+    var t = setInterval(function () {
+      tries++;
+      if ((PMD.installAscendedProxyHooks() && PMD.registerAscendedMenuButton()) || tries > 80) {
+        clearInterval(t);
+      }
+    }, 250);
+  }
+  setTimeout(function () { PMD.updateAscendedHudCounter(); }, 2500);
+  setInterval(function () { PMD.updateAscendedHudCounter(); }, 30000);
+};
+
+PMD.bootAscendedHudButton();
+
+
+var PMD = globalThis.__PM_DIAMANTY_NS__ || (globalThis.__PM_DIAMANTY_NS__ = {});
+
+PMD.cityTarget = null;
+PMD.cityTargetRaf = null;
+PMD.cityTargetEventsBound = false;
+PMD.cityTargetGroupListHooked = false;
+
+PMD.injectCityTargetStyles = function () {
+  if (document.getElementById('pm-city-target-styles')) return;
+
+  var css = [
+    '#pm-city-target-layer { position: fixed; z-index: 100; pointer-events: none; overflow: hidden; }',
+    '#pm-city-target-layer .pm-ct-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }',
+    '#pm-city-target-layer .pm-ct-poly-glow { fill: rgba(251, 191, 36, 0.16); stroke: rgba(245, 158, 11, 0.55); stroke-width: 7; stroke-linejoin: round; filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.85)); }',
+    '#pm-city-target-layer .pm-ct-poly { fill: rgba(254, 240, 138, 0.18); stroke: #fef08a; stroke-width: 2.6; stroke-linejoin: round; stroke-dasharray: 8 4; animation: pmCtDash 1.1s linear infinite; }',
+    '#pm-city-target-layer .pm-ct-beam { stroke: #fbbf24; stroke-width: 2.2; stroke-dasharray: 4 3; filter: drop-shadow(0 0 4px rgba(251, 191, 36, 0.9)); }',
+    '#pm-city-target-layer .pm-ct-ring { fill: rgba(239, 68, 68, 0.18); stroke: #ef4444; stroke-width: 2.6; transform-box: fill-box; transform-origin: center; animation: pmCtPulse 1.25s ease-in-out infinite; }',
+    '#pm-city-target-layer .pm-ct-pin { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: none; }',
+    '#pm-city-target-layer .pm-ct-badge { background: linear-gradient(180deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94)); color: #fef3c7; border: 1.5px solid #fbbf24; border-radius: 999px; padding: 4px 11px; font-size: 12.5px; font-weight: 700; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65), 0 0 12px rgba(251, 191, 36, 0.45); display: inline-flex; align-items: center; gap: 6px; }',
+    '#pm-city-target-layer .pm-ct-sub { color: #fde68a; font-size: 11px; font-weight: 600; opacity: 0.92; }',
+    '#pm-city-target-layer .pm-ct-bullseye { font-size: 24px; line-height: 1; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 8px rgba(239, 68, 68, 0.75)); animation: pmCtBounce 1.1s ease-in-out infinite; }',
+    '#pm-city-target-layer .pm-ct-edge { position: absolute; transform: translate(-50%, -50%); background: linear-gradient(180deg, rgba(120, 53, 15, 0.95), rgba(69, 26, 3, 0.95)); color: #fef3c7; border: 2px solid #fbbf24; border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 700; white-space: nowrap; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.7), 0 0 14px rgba(251, 191, 36, 0.55); display: inline-flex; align-items: center; gap: 7px; }',
+    '#pm-city-target-layer .pm-ct-arrow { display: inline-block; font-size: 16px; line-height: 1; color: #fde047; }',
+    '@keyframes pmCtDash { to { stroke-dashoffset: -24; } }',
+    '@keyframes pmCtPulse { 0%, 100% { transform: scale(0.88); opacity: 0.95; } 50% { transform: scale(1.18); opacity: 0.55; } }',
+    '@keyframes pmCtBounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }'
+  ].join('\n');
+
+  var styleEl = document.createElement('style');
+  styleEl.id = 'pm-city-target-styles';
+  styleEl.textContent = css;
+  (document.head || document.documentElement).appendChild(styleEl);
+};
+
+PMD.extractRowBuildingId = function (tr) {
+  if (!tr) return null;
+  var cached = tr.getAttribute('data-pm-bid');
+  if (cached) return Number(cached);
+  var attr = tr.getAttribute('onmouseenter') || tr.getAttribute('onmouseleave') || '';
+  var m = String(attr).match(/hoverHighlightBuilding\(\s*(\d+)/);
+  if (!m) return null;
+  tr.setAttribute('data-pm-bid', m[1]);
+  return Number(m[1]);
+};
+
+PMD.resolveBuildingTargetInfo = function (buildingId) {
+  if (!globalThis.FH || !FH.Main || !FH.Main.CityEntities) return null;
+  var entities = FH.Main.CityEntities;
+
+  if (FH.ActiveMap === 'OtherPlayer' && typeof CityMap !== 'undefined' && CityMap.OtherPlayer && CityMap.OtherPlayer.mapData) {
+    var op = CityMap.OtherPlayer.mapData[buildingId];
+    if (op) {
+      var opMeta = entities[op.entityId || op.cityentity_id] || {};
+      var opX = (op.coords && op.coords.x !== undefined) ? Number(op.coords.x) : Number(op.x || 0);
+      var opY = (op.coords && op.coords.y !== undefined) ? Number(op.coords.y) : Number(op.y || 0);
+      var opW = Number((op.size && op.size.width) || opMeta.width || (opMeta.components && opMeta.components.AllAge && opMeta.components.AllAge.placement && opMeta.components.AllAge.placement.size && opMeta.components.AllAge.placement.size.x) || 1);
+      var opL = Number((op.size && op.size.length) || opMeta.length || (opMeta.components && opMeta.components.AllAge && opMeta.components.AllAge.placement && opMeta.components.AllAge.placement.size && opMeta.components.AllAge.placement.size.y) || 1);
+      return { id: buildingId, name: op.name || opMeta.name || ('Budova #' + buildingId), x: opX, y: opY, width: opW, length: opL, sub: '', mapScope: 'OtherPlayer' };
+    }
+  }
+
+  var raw = FH.Main.CityMapData ? FH.Main.CityMapData[buildingId] : null;
+  var bData = (typeof CityMap !== 'undefined' && CityMap.buildingData) ? CityMap.buildingData[buildingId] : null;
+  if (!raw && !bData) return null;
+
+  var entityId = (raw && raw.cityentity_id) || (bData && bData.entityId) || '';
+  var meta = entities[entityId] || {};
+  var x = (raw && raw.x !== undefined) ? Number(raw.x) : Number((bData && bData.coords && bData.coords.x) || 0);
+  var y = (raw && raw.y !== undefined) ? Number(raw.y) : Number((bData && bData.coords && bData.coords.y) || 0);
+  var placeSize = meta.components && meta.components.AllAge && meta.components.AllAge.placement && meta.components.AllAge.placement.size;
+  var width = Number(meta.width || (placeSize && placeSize.x) || (bData && bData.size && bData.size.width) || 1);
+  var length = Number(meta.length || (placeSize && placeSize.y) || (bData && bData.size && bData.size.length) || 1);
+
+  var sub = '';
+  if (raw && raw.decayedFromCityEntityId !== undefined) {
+    sub = '⬇️ Spadlé povznesení';
+  } else if (raw && raw.type === 'generic_building' && raw.state && raw.state.decaysAt && typeof globalThis.moment === 'function') {
+    sub = '⏳ ' + moment.unix(Number(raw.state.decaysAt)).fromNow();
+  }
+
+  return {
+    id: buildingId,
+    name: meta.name || (bData && bData.name) || entityId || ('Budova #' + buildingId),
+    x: x,
+    y: y,
+    width: width,
+    length: length,
+    sub: sub,
+    mapScope: 'main'
+  };
+};
+
+PMD.syncSelectedRowInExtra = function () {
+  if (!globalThis.jQuery) return;
+  var activeId = PMD.cityTarget ? PMD.cityTarget.id : null;
+  $('#citymapExtraBody .foe-table tbody tr').each(function () {
+    var bid = PMD.extractRowBuildingId(this);
+    if (activeId !== null && bid === activeId) $(this).addClass('pm-city-target-selected');
+    else $(this).removeClass('pm-city-target-selected');
+  });
+};
+
+PMD.isExtraBoxStillOpen = function () {
+  if (document.getElementById('citymapExtra')) return true;
+  try {
+    if (globalThis.FH && FH.HTML && FH.HTML.Popout && typeof FH.HTML.Popout.isPoppedOut === 'function') {
+      return Boolean(FH.HTML.Popout.isPoppedOut('citymapExtra'));
+    }
+  } catch (e) {}
+  return false;
+};
+
+PMD.getActiveIsoScene = function () {
+  var list = (globalThis.FH && FH.game && Array.isArray(FH.game.isoScenes)) ? FH.game.isoScenes : [];
+  for (var i = list.length - 1; i >= 0; i--) {
+    var s = list[i];
+    try {
+      if (s && s._camera && s._parentContainer && s._parentContainer.get_stage()) return s;
+    } catch (e) {}
+  }
+  return null;
+};
+
+PMD.isGameModalOpen = function () {
+  var views = (globalThis.FH && FH.game && Array.isArray(FH.game.windowViews)) ? FH.game.windowViews : [];
+  for (var i = 0; i < views.length; i++) {
+    try {
+      if (views[i] && views[i].stage && typeof views[i].hasOpenWindow === 'function' && views[i].hasOpenWindow()) {
+        return true;
+      }
+    } catch (e) {}
+  }
+  return false;
+};
+
+PMD.ensureCityTargetLayer = function () {
+  var layer = document.getElementById('pm-city-target-layer');
+  if (layer) return layer;
+  layer = document.createElement('div');
+  layer.id = 'pm-city-target-layer';
+  layer.innerHTML = [
+    '<svg class="pm-ct-svg" xmlns="http://www.w3.org/2000/svg">',
+    '  <polygon class="pm-ct-poly-glow" points="" />',
+    '  <polygon class="pm-ct-poly" points="" />',
+    '  <line class="pm-ct-beam" x1="0" y1="0" x2="0" y2="0" />',
+    '  <circle class="pm-ct-ring" cx="0" cy="0" r="16" />',
+    '</svg>',
+    '<div class="pm-ct-pin" style="display:none">',
+    '  <div class="pm-ct-badge"><span class="pm-ct-name"></span><span class="pm-ct-sub"></span></div>',
+    '  <div class="pm-ct-bullseye">🎯</div>',
+    '</div>',
+    '<div class="pm-ct-edge" style="display:none">',
+    '  <span>🎯</span><span class="pm-ct-edge-name"></span><span class="pm-ct-arrow">➤</span>',
+    '</div>'
+  ].join('');
+
+  var host = document.getElementById('container');
+  if (host && host.parentNode) host.parentNode.insertBefore(layer, host.nextSibling);
+  else document.body.appendChild(layer);
+  return layer;
+};
+
+PMD.clearCityTarget = function () {
+  PMD.cityTarget = null;
+  if (PMD.cityTargetRaf) {
+    cancelAnimationFrame(PMD.cityTargetRaf);
+    PMD.cityTargetRaf = null;
+  }
+  var layer = document.getElementById('pm-city-target-layer');
+  if (layer) layer.remove();
+  PMD.syncSelectedRowInExtra();
+};
+
+PMD.refreshActiveCityTargetData = function () {
+  if (!PMD.cityTarget) return;
+  var updated = PMD.resolveBuildingTargetInfo(PMD.cityTarget.id);
+  if (!updated) PMD.clearCityTarget();
+  else PMD.cityTarget = updated;
+};
+
+PMD.renderCityTargetFrame = function () {
+  if (!PMD.cityTarget) {
+    PMD.cityTargetRaf = null;
+    return;
+  }
+  if (!PMD.isExtraBoxStillOpen()) {
+    PMD.clearCityTarget();
+    return;
+  }
+
+  var layer = PMD.ensureCityTargetLayer();
+  var canvas = document.querySelector('#openfl-content canvas');
+  var rect = canvas ? canvas.getBoundingClientRect() : null;
+  var expectedScope = PMD.cityTarget.mapScope || 'main';
+  var mapMatches = globalThis.FH && (FH.ActiveMap === expectedScope || (expectedScope === 'main' && FH.ActiveMap === 'reconstruction'));
+  var scene = (rect && mapMatches && !PMD.isGameModalOpen()) ? PMD.getActiveIsoScene() : null;
+
+  if (!rect || !scene || rect.width <= 0 || rect.height <= 0) {
+    layer.style.display = 'none';
+    PMD.cityTargetRaf = requestAnimationFrame(PMD.renderCityTargetFrame);
+    return;
+  }
+
+  var vpW = (scene._viewPort && scene._viewPort.width) ? scene._viewPort.width : rect.width;
+  var ratio = vpW > 0 ? (rect.width / vpW) : 1;
+  var t = PMD.cityTarget;
+
+  try {
+    var p00 = scene.isoToScreen(t.x, t.y);
+    var p10 = scene.isoToScreen(t.x + t.width, t.y);
+    var p11 = scene.isoToScreen(t.x + t.width, t.y + t.length);
+    var p01 = scene.isoToScreen(t.x, t.y + t.length);
+    var pc = scene.isoToScreen(t.x + t.width * 0.5, t.y + t.length * 0.5);
+
+    var x0 = p00.x * ratio, y0 = p00.y * ratio;
+    var x1 = p10.x * ratio, y1 = p10.y * ratio;
+    var x2 = p11.x * ratio, y2 = p11.y * ratio;
+    var x3 = p01.x * ratio, y3 = p01.y * ratio;
+    var cx = pc.x * ratio, cy = pc.y * ratio;
+
+    if (!isFinite(cx) || !isFinite(cy)) {
+      layer.style.display = 'none';
+      PMD.cityTargetRaf = requestAnimationFrame(PMD.renderCityTargetFrame);
+      return;
+    }
+
+    layer.style.display = 'block';
+    layer.style.left = rect.left + 'px';
+    layer.style.top = rect.top + 'px';
+    layer.style.width = rect.width + 'px';
+    layer.style.height = rect.height + 'px';
+
+    var pts = x0.toFixed(1) + ',' + y0.toFixed(1) + ' ' +
+              x1.toFixed(1) + ',' + y1.toFixed(1) + ' ' +
+              x2.toFixed(1) + ',' + y2.toFixed(1) + ' ' +
+              x3.toFixed(1) + ',' + y3.toFixed(1);
+
+    var polyH = Math.max(24, Math.abs(y2 - y0));
+    var liftY = Math.min(52, Math.max(18, polyH * 0.36));
+    var pinY = cy - liftY;
+    var ringR = Math.max(13, Math.min(34, Math.hypot(x1 - x3, y2 - y0) * 0.22));
+
+    var svg = layer.querySelector('.pm-ct-svg');
+    var pin = layer.querySelector('.pm-ct-pin');
+    var edge = layer.querySelector('.pm-ct-edge');
+
+    var inView = (cx >= 36 && cx <= rect.width - 56 && cy >= 56 && cy <= rect.height - 46);
+    if (inView) {
+      svg.style.display = 'block';
+      edge.style.display = 'none';
+      layer.querySelector('.pm-ct-poly-glow').setAttribute('points', pts);
+      layer.querySelector('.pm-ct-poly').setAttribute('points', pts);
+      var beam = layer.querySelector('.pm-ct-beam');
+      beam.setAttribute('x1', cx.toFixed(1));
+      beam.setAttribute('y1', cy.toFixed(1));
+      beam.setAttribute('x2', cx.toFixed(1));
+      beam.setAttribute('y2', pinY.toFixed(1));
+      var ring = layer.querySelector('.pm-ct-ring');
+      ring.setAttribute('cx', cx.toFixed(1));
+      ring.setAttribute('cy', cy.toFixed(1));
+      ring.setAttribute('r', ringR.toFixed(1));
+
+      pin.style.display = 'flex';
+      pin.style.left = cx.toFixed(1) + 'px';
+      pin.style.top = pinY.toFixed(1) + 'px';
+      var nameEl = pin.querySelector('.pm-ct-name');
+      if (nameEl.textContent !== t.name) nameEl.textContent = t.name;
+      var subEl = pin.querySelector('.pm-ct-sub');
+      var subText = t.sub ? ('• ' + t.sub) : '';
+      if (subEl.textContent !== subText) subEl.textContent = subText;
+      subEl.style.display = t.sub ? '' : 'none';
+    } else {
+      svg.style.display = 'none';
+      pin.style.display = 'none';
+      edge.style.display = 'inline-flex';
+
+      var midX = rect.width * 0.5, midY = rect.height * 0.5;
+      var dx = cx - midX, dy = cy - midY;
+      var angleRad = Math.atan2(dy, dx);
+      var angleDeg = angleRad * 180 / Math.PI;
+
+      var minX = 95, maxX = Math.max(110, rect.width - 135);
+      var minY = 78, maxY = Math.max(95, rect.height - 78);
+      var halfW = (maxX - minX) * 0.5, halfH = (maxY - minY) * 0.5;
+      var centerBoxX = (minX + maxX) * 0.5, centerBoxY = (minY + maxY) * 0.5;
+      var scaleX = Math.abs(dx) > 0.001 ? (halfW / Math.abs(dx)) : 9999;
+      var scaleY = Math.abs(dy) > 0.001 ? (halfH / Math.abs(dy)) : 9999;
+      var k = Math.min(1, scaleX, scaleY);
+
+      edge.style.left = (centerBoxX + dx * k).toFixed(1) + 'px';
+      edge.style.top = (centerBoxY + dy * k).toFixed(1) + 'px';
+      var edgeNameEl = edge.querySelector('.pm-ct-edge-name');
+      if (edgeNameEl.textContent !== t.name) edgeNameEl.textContent = t.name;
+      edge.querySelector('.pm-ct-arrow').style.transform = 'rotate(' + angleDeg.toFixed(1) + 'deg)';
+    }
+  } catch (e) {
+    layer.style.display = 'none';
+  }
+
+  PMD.cityTargetRaf = requestAnimationFrame(PMD.renderCityTargetFrame);
+};
+
+PMD.setCityTarget = function (buildingId) {
+  var info = PMD.resolveBuildingTargetInfo(buildingId);
+  if (!info) return;
+  PMD.cityTarget = info;
+  PMD.syncSelectedRowInExtra();
+
+  if (globalThis.jQuery && $('#citymap-main').length > 0) {
+    $('#grid-outer').addClass('desaturate');
+    $('#citymap-main [data-id]').removeClass('highlighted');
+    var $ent = $('#citymap-main .entity[data-id="' + buildingId + '"]');
+    if ($ent.length > 0) {
+      $ent.addClass('highlighted');
+      if (typeof $('#map-container').scrollTo === 'function') {
+        $('#map-container').scrollTo($ent, 500, { offset: { left: -150, top: -150 }, easing: 'swing' });
+      }
+    }
+  }
+
+  if (globalThis.FH && FH.ActiveMap !== info.mapScope && FH.HTML && typeof FH.HTML.ShowToastMsg === 'function') {
+    FH.HTML.ShowToastMsg({
+      head: '🎯 ' + info.name,
+      text: 'Přepni se do města — terč se nad budovou okamžitě rozsvítí.',
+      type: 'info',
+      hideAfter: 3000
+    });
+  }
+
+  if (!PMD.cityTargetRaf) {
+    PMD.cityTargetRaf = requestAnimationFrame(PMD.renderCityTargetFrame);
+  }
+};
+
+PMD.hookBuildingGroupList = function () {
+  if (PMD.cityTargetGroupListHooked) return true;
+  if (typeof CityMap === 'undefined' || typeof CityMap.buildingGroupList !== 'function') return false;
+  var origFn = CityMap.buildingGroupList;
+  CityMap.buildingGroupList = async function () {
+    var res = await origFn.apply(this, arguments);
+    PMD.syncSelectedRowInExtra();
+    return res;
+  };
+  PMD.cityTargetGroupListHooked = true;
+  return true;
+};
+
+PMD.bindCityTargetEvents = function () {
+  PMD.hookBuildingGroupList();
+  if (PMD.cityTargetEventsBound || !globalThis.jQuery) return false;
+
+  $(document).on('click.pmCityTarget', '#citymapExtraBody .foe-table tbody tr', function (e) {
+    if ($(e.target).closest('.alertbutton, .limitedAlert, a, button, input').length > 0) return;
+    var bid = PMD.extractRowBuildingId(this);
+    if (!bid) return;
+    if (PMD.cityTarget && PMD.cityTarget.id === bid) {
+      PMD.clearCityTarget();
+    } else {
+      PMD.setCityTarget(bid);
+    }
+  });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && PMD.cityTarget) {
+      PMD.clearCityTarget();
+    }
+  }, true);
+
+  PMD.cityTargetEventsBound = true;
+  return true;
+};
+
+PMD.bootCityTargetOverlay = function () {
+  PMD.injectCityTargetStyles();
+  if (!PMD.bindCityTargetEvents() || !PMD.hookBuildingGroupList()) {
+    var tries = 0;
+    var t = setInterval(function () {
+      tries++;
+      var ok1 = PMD.bindCityTargetEvents();
+      var ok2 = PMD.hookBuildingGroupList();
+      if ((ok1 && ok2) || tries > 80) clearInterval(t);
+    }, 250);
+  }
+};
+
+PMD.bootCityTargetOverlay();
 })();
